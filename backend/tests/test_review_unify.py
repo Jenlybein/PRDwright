@@ -41,7 +41,7 @@ from backend.services import (
     llm_factory,
 )
 from backend.services.document_service import DocumentService
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 # 两类调用靠系统提示词区分（口径与 `test_review_job.py` / `test_prd_whole_stream.py` 一致）
 _REVIEW_MARKER = "技术文档评审员"

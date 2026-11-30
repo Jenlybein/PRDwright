@@ -30,7 +30,7 @@ from backend.services import (
     job_runtime,
     llm_factory,
 )
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 from fakes import ScriptedLLM
 
 # ---------------------------------------------------------------------------

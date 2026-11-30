@@ -36,8 +36,8 @@ from backend.core.clock import utc_now
 from backend.core.contracts import StreamEvent
 from backend.core.engine import session_scope
 from backend.repositories.job_event_repo import JobEventRepository
-from backend.services import job_events, job_runtime, job_service
-from backend.services.job_bus import job_bus
+from backend.services import job_runtime, job_service, job_stream
+from backend.services.job_stream import job_bus
 from backend.services.job_ticket import start_registered_job
 from ticket_support import build_and_register, run_ticket_events, scripted_stream
 
@@ -92,7 +92,7 @@ def per_event_flush(monkeypatch):
     这里只是把它调快——写入口一个都没替换。
     """
     monkeypatch.setattr(
-        "backend.services.job_runtime_events._FLUSH_INTERVAL_SECONDS", 0.0
+        "backend.services.job_stream._FLUSH_INTERVAL_SECONDS", 0.0
     )
     return 0.0
 
@@ -111,7 +111,7 @@ def _event_rows(job_id: int, after: int = 0) -> list[dict]:
 def _append_rows(job_id: int, events: list[StreamEvent]) -> int:
     """按事件形状追加几行（清理用例造历史用；走真实仓储而不是裸 SQL）。"""
     rows = [
-        {"kind": event.type, "payload": job_events.payload_of(event)} for event in events
+        {"kind": event.type, "payload": job_stream.payload_of(event)} for event in events
     ]
     with session_scope() as session:
         return JobEventRepository(session).append(job_id, rows)
@@ -305,8 +305,8 @@ def test_ac3_polling_still_advances_without_any_notification(alice, monkeypatch)
     def _no_wake(*args, **kwargs):  # noqa: ANN002, ANN003
         return None
 
-    monkeypatch.setattr(job_bus, "publish", _no_wake)
-    monkeypatch.setattr(job_events, "POLL_SECONDS", 0.02)
+    monkeypatch.setattr(job_bus, "wake", _no_wake)
+    monkeypatch.setattr(job_stream, "POLL_SECONDS", 0.02)
 
     produced = asyncio.Event()
     release = asyncio.Event()
@@ -375,7 +375,7 @@ def test_ac4_cold_reader_gets_snapshot_and_does_not_replay_history(alice, per_ev
     )
     rows = _event_rows(registered.job_id)
     assert len(rows) >= 5, "历史确实在表里"
-    assert {row.kind for row in rows} <= set(job_events.EVENT_KINDS), (
+    assert {row.kind for row in rows} <= set(job_stream.EVENT_KINDS), (
         f"事件 kind 超出既定取值集合：{sorted({row['kind'] for row in rows})}"
     )
     process_kinds = {row.kind for row in rows} - {"run_summary"}
@@ -453,7 +453,7 @@ def test_ac5_purge_removes_expired_events_and_keeps_the_authoritative_body(alice
     _append_rows(running_id, list(_SCRIPT))
     _age_job(running_id, updated_at=_OLD)
 
-    deleted = job_events.purge_expired_events(retention_days=7)
+    deleted = job_stream.purge_expired_events(retention_days=7)
 
     assert deleted >= 5, f"过期任务的过程日志应当被删掉，实际删了 {deleted} 条"
     assert _event_rows(job_id) == [], "过期事件必须清干净"
@@ -480,7 +480,7 @@ def test_ac5_purge_is_bounded_by_retention_window(alice, per_event_flush):
     _append_rows(outside_id, list(_SCRIPT))
     _age_job(outside_id, updated_at=(now - timedelta(days=8)).isoformat(), status="failed")
 
-    deleted = job_events.purge_expired_events(retention_days=7, now=now)
+    deleted = job_stream.purge_expired_events(retention_days=7, now=now)
 
     assert _event_rows(outside_id) == [], "超过保留期的事件应当被清理"
     assert _event_rows(inside_id) != [], "保留期内的事件必须留着"

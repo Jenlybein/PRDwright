@@ -29,7 +29,7 @@ from fakes import ScriptedLLM
 from backend.core.clock import utc_now
 from backend.core.config import get_settings
 from backend.services import document_service, job_runtime, job_scheduler
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 _TERMINAL = ("succeeded", "failed", "superseded", "cancelled")
 _SETTLE_TIMEOUT_SECONDS = 20.0

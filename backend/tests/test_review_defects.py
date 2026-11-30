@@ -41,7 +41,7 @@ from backend.services import (
     review_defects,
 )
 from backend.services.document_review import DocumentReviewResult
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 # 两套审核人设的系统提示词特征词（与 `test_review_fix` / `test_review_job` 同口径）
 _DOC_REVIEW_MARKER = "技术文档评审员"

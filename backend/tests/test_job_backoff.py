@@ -38,7 +38,7 @@ from backend.core.clock import utc_now
 from backend.core.errors import ErrorCode
 from backend.repositories.generation_job_repo import GenerationJobRepository
 from backend.core.engine import session_scope
-from backend.services import job_backoff, job_claimer, job_recovery, job_state
+from backend.services import job_claimer, job_recovery, job_state
 from ticket_support import build_and_register, first_snapshot_event
 
 # 租约时长（`job_claimer.DEFAULT_LEASE_SECONDS`）：用例只借它算「过期时刻」。
@@ -75,7 +75,7 @@ def _expired_at(lease, *, slack: int = 30) -> datetime:
 
 def _advance(code: str, now: datetime) -> str:
     """期望的 `next_run_at`：注入的「现在」+ 该错误码的退避秒数（直接从映射表取）。"""
-    return (now + timedelta(seconds=job_backoff.seconds_for(code))).isoformat()
+    return (now + timedelta(seconds=job_state.seconds_for(code))).isoformat()
 
 
 def _write_row(job_id: int, **values: str) -> None:
@@ -103,7 +103,7 @@ def test_backoff_table_is_the_single_mapping():
     这张表是全仓唯一一处「哪个错等多久」：断言表本身，比断言某个调用点更可靠——
     将来加一类失败只改这里，调用方（状态机的 `REQUEUE` 分支）不需要知道任何数字。
     """
-    assert job_backoff.BACKOFF_SECONDS == {
+    assert job_state.BACKOFF_SECONDS == {
         # HTTP 429（限流）：仓库里 429 的稳定码就是 INVALID_REQUEST（见 quota_service）
         ErrorCode.INVALID_REQUEST.value: 30.0,
         # 上游 5xx / 传输抖动
@@ -120,18 +120,18 @@ def test_backoff_keys_are_all_stable_codes():
     码值是契约（`test_error_contract` 守着它）。这里把「表里的键都在契约里」也钉住。
     """
     known = {code.value for code in ErrorCode} | {job_state.CODE_LEASE_EXPIRED}
-    assert set(job_backoff.BACKOFF_SECONDS) <= known, "表里出现了不存在的错误码"
+    assert set(job_state.BACKOFF_SECONDS) <= known, "表里出现了不存在的错误码"
     # `CANCELLED` / `SUPERSEDED` 不再是错误码（七态，票 #84）：取消/顶替是**状态**，
     # 不参与退避映射——把「用户不要了」当成可重试失败去排队是语义错误。
-    assert "CANCELLED" not in job_backoff.BACKOFF_SECONDS
-    assert "SUPERSEDED" not in job_backoff.BACKOFF_SECONDS
+    assert "CANCELLED" not in job_state.BACKOFF_SECONDS
+    assert "SUPERSEDED" not in job_state.BACKOFF_SECONDS
 
 
 def test_unknown_code_falls_back_to_the_shortest_wait():
     """说不出类别的失败取最短一档：宁可早一点再试，也不要把能跑的任务压半分钟。"""
-    assert job_backoff.DEFAULT_BACKOFF_SECONDS == 5.0
-    assert job_backoff.seconds_for("") == 5.0
-    assert job_backoff.seconds_for("SOMETHING_NEW") == 5.0
+    assert job_state.DEFAULT_BACKOFF_SECONDS == 5.0
+    assert job_state.seconds_for("") == 5.0
+    assert job_state.seconds_for("SOMETHING_NEW") == 5.0
 
 
 @pytest.mark.parametrize(
@@ -200,7 +200,7 @@ def test_a_backoff_row_stays_unclaimed_until_its_time_comes(alice):
 
     report = job_recovery.recover_once(10, now=died_at)
     assert report.requeued == 1
-    due = died_at + timedelta(seconds=job_backoff.BACKOFF_TIMEOUT_SECONDS)
+    due = died_at + timedelta(seconds=job_state.BACKOFF_TIMEOUT_SECONDS)
 
     row = job_get(alice, job_id)
     assert row is not None
@@ -355,7 +355,7 @@ def test_two_consecutive_failures_each_wait_the_full_backoff(alice):
 
     first_failure = _expired_at(first_lease)
     assert job_recovery.recover_once(10, now=first_failure).requeued == 1
-    first_due = first_failure + timedelta(seconds=job_backoff.BACKOFF_TIMEOUT_SECONDS)
+    first_due = first_failure + timedelta(seconds=job_state.BACKOFF_TIMEOUT_SECONDS)
     row = job_get(alice, job_id)
     assert row is not None
     assert row["next_run_at"] == first_due.isoformat()
@@ -363,7 +363,7 @@ def test_two_consecutive_failures_each_wait_the_full_backoff(alice):
     second_lease = _claim(alice, job_id, now=first_due)
     second_failure = _expired_at(second_lease)
     assert job_recovery.recover_once(10, now=second_failure).requeued == 1
-    second_due = second_failure + timedelta(seconds=job_backoff.BACKOFF_TIMEOUT_SECONDS)
+    second_due = second_failure + timedelta(seconds=job_state.BACKOFF_TIMEOUT_SECONDS)
     row = job_get(alice, job_id)
     assert row is not None
     assert row["next_run_at"] == second_due.isoformat()
@@ -372,7 +372,7 @@ def test_two_consecutive_failures_each_wait_the_full_backoff(alice):
     assert first_due - first_failure == timedelta(seconds=5)
     assert second_due - second_failure == timedelta(seconds=5)
     # 连续两次失败之间隔着「上次退避 + 一整轮租约」，不是零间隔重试
-    assert second_failure - first_due >= timedelta(seconds=job_backoff.BACKOFF_TIMEOUT_SECONDS)
+    assert second_failure - first_due >= timedelta(seconds=job_state.BACKOFF_TIMEOUT_SECONDS)
 
 
 def test_a_rate_limited_task_waits_thirty_seconds_between_retries(alice):
@@ -416,7 +416,7 @@ def test_a_rate_limited_task_waits_thirty_seconds_between_retries(alice):
     second_due = requeue_once(second_failure)
     assert second_due == _advance(ErrorCode.INVALID_REQUEST.value, second_failure)
     assert datetime.fromisoformat(second_due) - datetime.fromisoformat(first_due) > timedelta(
-        seconds=job_backoff.BACKOFF_RATE_LIMITED_SECONDS
+        seconds=job_state.BACKOFF_RATE_LIMITED_SECONDS
     )
 
 
@@ -432,15 +432,15 @@ def test_backoff_time_is_a_pure_function_of_the_injected_clock():
     退避模块自己不调 `datetime.now()`，于是本文件一个 `sleep` 都不需要。
     """
     moment = "2030-01-01T00:00:00"
-    assert job_backoff.next_run_at_text(ErrorCode.INVALID_REQUEST.value, now_text=moment) == (
+    assert job_state.next_run_at_text(ErrorCode.INVALID_REQUEST.value, now_text=moment) == (
         "2030-01-01T00:00:30"
     )
-    assert job_backoff.next_run_at_text(ErrorCode.LLM_UPSTREAM_ERROR.value, now_text=moment) == (
+    assert job_state.next_run_at_text(ErrorCode.LLM_UPSTREAM_ERROR.value, now_text=moment) == (
         "2030-01-01T00:00:10"
     )
-    assert job_backoff.next_run_at_text(TIMEOUT_CODE, now_text=moment) == "2030-01-01T00:00:05"
+    assert job_state.next_run_at_text(TIMEOUT_CODE, now_text=moment) == "2030-01-01T00:00:05"
     # 不传「现在」时才回落到唯一时钟入口，且仍是合法 ISO 文本
-    assert datetime.fromisoformat(job_backoff.next_run_at_text(TIMEOUT_CODE)) > datetime.fromisoformat(
+    assert datetime.fromisoformat(job_state.next_run_at_text(TIMEOUT_CODE)) > datetime.fromisoformat(
         utc_now().isoformat()
     )
 

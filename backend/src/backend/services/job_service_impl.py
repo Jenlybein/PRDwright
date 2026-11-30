@@ -61,11 +61,11 @@ from backend.services import (
     conversation_service,
     document_service,
     job_claimer,
-    job_events,
     job_recovery,
     job_state,
+    job_stream,
 )
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 from backend.services.llm_meter import use_meter
 from backend.services.skill_registry import describe_kind
 
@@ -76,14 +76,6 @@ from backend.services.skill_registry import describe_kind
 from backend.services.job_finalize import _finalize
 from backend.services.job_product_kind import _target_product_kind
 from backend.services.job_runtime import _RUNTIMES, _TASKS
-from backend.services.job_runtime_events import (
-    _apply_event,
-    _flush_now,
-    _maybe_flush,
-    _run_summary_event,
-    _summary_data,
-)
-from backend.services.job_snapshot import _db_snapshot_event, _snapshot_event, parse_usage
 
 if TYPE_CHECKING:
     from backend.services.job_runtime import JobRuntime
@@ -143,40 +135,29 @@ def _immutable_projection(
     }
 
 
-def cancel_job(owner_id: int, job_id: int, *, message: str = "用户停止了生成") -> bool:
+def cancel_job(
+    owner_id: int,
+    job_id: int,
+    *,
+    message: str = "用户停止了生成",
+    force: bool = False,
+) -> bool:
     """停止一次任务，返回是否确实停下了一个仍在运行的任务。
 
-    「停止」与「退订」必须分开
-    -------------------------
-    - **退订**（切方案 / 刷新 / 关页面）= 我先不看，任务继续跑，回来还能接上；
-    - **停止**（用户按按钮）= 别做了。
-
-    两者混在一起，就会得到这个项目最早的那个 bug 的反面：切走一次，正在生成的
-    内容就白等了。因此这里标记的是**运行时**（让事件循环在下一个 tick 跳出），
-    而不是断开某个连接。
-
-    收尾由 `_finalize` 负责：文档任务被取消**不写**文档（半截正文会污染产物），
-    对话被停止**要写**轮次并标 `interrupted`（用户按停止通常是「够了」，
-    已经说出口的话比消失有用）。这个差别在 `_finalize` 里按 `kind` 分支。
-
-    `message` 是落进 `error_message` 的终止原因：用户点停止写「用户停止了生成」，
-    管理员在后台清理卡死任务写「管理员手动停止」——两者都走 `CANCELLED`，
-    但运维看这一行时要知道是谁动的手。
-
-    **两阶段取消（#84）**：排队中的任务没有执行者，`REQUEST_CANCEL` 一步把它落成
-    「已取消」；执行中的任务先进入「取消中」——执行者还要用它的租约把半截正文与
-    已经烧掉的用量写下来，真正的终态由它在下一个动作点确认（`CONFIRM_CANCEL`）。
-    改到 0 行（任务已经自然结束）时它如实回答 False——「你点的时候它刚好说完了」不是失败。
+    - `force=False`（默认，用户停止）：排队中一步落 `cancelled`，执行中先入 `cancelling`
+      由执行者在下一个动作点确认取消；
+    - `force=True`（管理员清理，票 #108）：经 `job_state.cancel(..., force=True)` 同事务
+      落成 `cancelled` 并清租约，同步置内存取消意图，彻底替代外层穿透。
     """
     runtime = _RUNTIMES.get(job_id)
     if runtime is not None and runtime.owner_id != owner_id:
         # 归属不符的运行时不能结算（否则等于替别人的任务置取消意图）。
         runtime = None
-    result = job_state.transition(
-        job_state.JobEvent.REQUEST_CANCEL,
+    result = job_state.cancel(
         job_state.job_scope(owner_id, job_id),
         runtime=runtime,
         error_message=message,
+        force=force,
     )
     return result.applied
 
@@ -201,7 +182,7 @@ def _persist_in_flight_progress(owner_id: int, *, solution_id: int | None = None
         if runtime.status not in (STATUS_RUNNING, STATUS_CANCELLING):
             continue
         try:
-            _flush_now(runtime)
+            job_stream.flush_now(runtime)
         except Exception:  # noqa: BLE001 - 落盘失败不该挡住取消
             logger.warning(
                 "取消前落盘半截正文失败，取消照常进行",
@@ -216,75 +197,25 @@ def _persist_in_flight_progress(owner_id: int, *, solution_id: int | None = None
 
 
 def delete_solution_and_cancel_jobs(owner_id: int, solution_id: int) -> bool:
-    """删除方案，并在**同一个事务**里把挂在它上面的在飞任务收成终态。
-
-    为什么合成一个函数
-    ------------------
-    「删方案」与「取消它的任务」原先由路由层分两次调用（各自一个事务），于是存在
-    一个真实的坏中间态：方案行已删掉、取消却没跑成——库里留下一批 `running` 的孤儿任务，
-    它们既没有归属可写正文，又会在重启后被 `reap_orphans` 当成「进程崩了」再报一次失败。
-
-    现在两件事同生共死：要么方案没了且任务已收，要么两件都没发生。
-    事务内先删再取消——顺序不影响原子性，但先判「方案在不在」能顺带挡掉
-    「方案不存在却把它的任务改成 failed」这种越界写。
-
-    **单步收口**（P0-4）：方案已经不存在了，不会再有「执行者来确认退出」这件事。
-    因此这里不用两阶段的「执行中 → 取消中 → 等确认」，而是一步把任意非终态改成
-    `cancelled` 并清空租约（转换表里 `REQUEST_CANCEL` 的批量作用域那一行）。留着
-    `cancelling` 只是把一行永远不会被确认的任务交给恢复器兜底，而恢复器的收口发生在
-    租约到期之后——这段时间里用户看到的是一条「正在取消」却没人管的行。
-
-    为什么放在 `job_service` 而不是 `solution_service`
-    -------------------------------------------------
-    在途任务的协作式取消标记（`_RUNTIMES`）住在同目录的 `job_runtime.py`：#5 拆模块时
-    迁出，#40 删空再导出块后由包内互引直接使用。而本模块已经依赖 `solution_service`
-    （收尾前要确认方案还在），让 `solution_service` 反向 import 就会成环。这里直接用
-    仓储——`repositories` 是更下一层，不构成环。
-
-    Returns:
-        方案是否存在并被删除。`False` 表示不存在或不属于该用户（路由翻 404）。
-    """
+    """删除方案，并在**同一个事务**里把挂在它上面的在飞任务收成终态。"""
     # 先落一次半截正文（在删方案的事务**之外**）：单步收口之后执行者再也写不进去。
     _persist_in_flight_progress(owner_id, solution_id=solution_id)
     with session_scope() as session:
-        # 同一条事务里**先删再取消**：事务内的顺序不影响原子性，但先判「方案在不在」
-        # 可以避免「方案不存在却把它的任务改成 failed」这种越界写。
+        # 同一条事务里**先删再取消**：提交后由 `job_state` 自动结算内存，回滚不污染内存。
         deleted = SolutionRepository(session).delete(owner_id, solution_id)
         if not deleted:
             return False
-        # 改道经状态机（#84）：取消的规则（排队中一步落已取消、执行中转取消中、
-        # 只动在途行）只在 `job_state` 写一份；这里传 session，是为了让取消与删方案同生共死。
-        cancelled = job_state.transition(
+        job_state.transition(
             job_state.JobEvent.REQUEST_CANCEL,
             job_state.solution_scope(owner_id, solution_id),
             error_message="方案已删除，任务已取消",
             session=session,
         )
-
-    # 落库之后才置内存标记：事务失败时不会留下「协程停了、库里还在跑」的错位。
-    # 这一刻到协程下一个事件点之间的窗口由 `_finalize` 的「方案不存在就不写文档」兜住。
-    job_state.settle_after_commit(
-        cancelled, job_state.solution_scope(owner_id, solution_id)
-    )
     return True
 
 
 def cancel_for_user(owner_id: int, *, message: str = "账号已删除，任务已取消") -> int:
-    """取消某用户名下正在跑的全部任务，返回落库条数（删除账号前必须调用）。
-
-    为什么删号前必须先停任务
-    ------------------------
-    任务与浏览器连接是**解耦**的（刷新只退订、不中断），所以「删账号」这件事
-    并不会让在途的协程自己停下来：它还会继续调上游、继续烧 token，直到跑完才发现
-    方案和账号都没了。
-
-    `_finalize` 里确实有一道兜底（方案不存在就不写文档），但那只是**不写坏数据**，
-    并不省钱。真正让它停下的只有内存运行时上的 `cancelled` 标记。
-
-    与 `cancel_job`（单条）和 `delete_solution_and_cancel_jobs`（单方案）同一套机制，区别只有
-    过滤维度是 `owner_id`。与删方案一样是**单步收口**（P0-4）：账号都要没了，不会有人
-    来确认退出，一步把任意非终态改成 `cancelled` 并清租约。
-    """
+    """取消某用户名下正在跑的全部任务，返回落库条数（删除账号前必须调用）。"""
     _persist_in_flight_progress(owner_id)
     with session_scope() as session:
         cancelled = job_state.transition(
@@ -293,7 +224,6 @@ def cancel_for_user(owner_id: int, *, message: str = "账号已删除，任务�
             error_message=message,
             session=session,
         )
-    job_state.settle_after_commit(cancelled, job_state.owner_scope(owner_id))
     return cancelled.rows
 
 
@@ -451,11 +381,10 @@ async def run_job(
                     or (guard is not None and (guard.lost or guard.cancel_requested))
                 ):
                     break
-                _apply_event(runtime, event)
-                # 过程日志：先记进待写缓冲，随后与进度列同一笔落盘（见 `job_events`）。
-                job_events.record(runtime, event)
-                _maybe_flush(runtime)
-                job_bus.publish(runtime.job_id, event)
+                job_stream.apply_event(runtime, event)
+                # 过程日志：先记进待写缓冲，按 300ms / 4KB 合并写提交后再唤醒订阅者（票 #108）。
+                job_stream.record(runtime, event)
+                job_stream.maybe_flush(runtime)
         if guard is not None and guard.cancel_requested and not guard.lost:
             # 看到取消标记：执行者退出并确认取消（AC2）。结局由运行时上的取消意图结算。
             _finalize(runtime, STATUS_CANCELLED, error_message="任务已取消")
@@ -474,8 +403,6 @@ async def run_job(
         # 管线可能已把错误转成 `error` 事件（运行时因此带着错误码），别重复发第二条。
         already_reported = bool(runtime.error_code)
         if isinstance(exc, AppError):
-            # 异常自带的码更准：预算超顶是 INVALID_REQUEST（重试也没用），
-            # 不该被笼统记成「上游故障」，否则前端会去做无意义的重试。
             code = exc.code.value
             message = exc.message
         else:
@@ -483,15 +410,10 @@ async def run_job(
             message = f"生成失败：{exc}"
         # 只记「失败意图」，终态由下面的收尾统一结算（#79：内存与库不各改一份）。
         job_state.note_failure(runtime, error_code=code, error_message=message)
-        # ⚠️ 兜底异常**必须广播**：前端只有收到 `error` 事件才判失败。只改运行时
-        # 而不发事件，界面上就是「流结束、正文为空」——被当成生成成功（空内容）。
-        # 无模型配置时 `get_llm()` 就在这一层抛出，正是这条路径。
         if not already_reported:
             failure = _failure_event(runtime.error_code, runtime.error_message)
-            # 兜底异常的这一条同样要进过程日志：它可能是这条订阅看到的最后一条事件，
-            # 只广播不落盘的话，按游标续读的读者永远拿不到它。
-            job_events.record(runtime, failure)
-            job_bus.publish(runtime.job_id, failure)
+            # 兜底异常的这一条随 `_finalize` 的收尾事务一起落进 `job_events` 并唤醒订阅者。
+            job_stream.record(runtime, failure)
         # 兜底异常单独留一条 ERROR（带 traceback）：`_finalize` 的终态日志是「收尾了」，
         # 这一条才是「为什么收尾」——它俩缺一，排障时都得猜另一半。
         logger.error(
@@ -582,56 +504,41 @@ def _terminal_tail(
         # 只有 `failed` 补 error（AC4）：已取消 / 被取代是正常结局，不是红色失败。
         events.append(_failure_event(runtime.error_code, runtime.error_message))
     if not saw_summary:
-        events.append(_run_summary_event(_summary_data(runtime, runtime.status)))
+        events.append(
+            job_stream.run_summary_event(job_stream.summary_data(runtime, runtime.status))
+        )
     return events
 
 
-async def _wait_for_wake(wake: asyncio.Queue) -> bool:
-    """等一次唤醒（或轮询超时），返回「是否收到结束哨兵」。
+async def _wait_for_wake(wake: asyncio.Queue) -> tuple[bool, bool]:
+    """等一次唤醒（或轮询超时），返回 `(是否收到结束哨兵, 是否轮询超时)`。
 
-    唤醒队列只是**叫醒通道**：里面的内容（事件）在这里被丢弃，真正的数据永远从
-    `job_events` 按游标读。没有唤醒就靠 `POLL_SECONDS` 超时轮询兜底——通知是加速器，
-    不是数据通道（Postgres 的 NOTIFY 同样有上限、无监听者即丢、不保证送达）。
+    唤醒队列只承载轻量信号（`True` / `None`），数据永远从 `job_events` 按游标读。
+    仅在 `timed_out=True` 时订阅侧才替卡在模型调用里的写者补刷缓冲，杜绝击穿合并写。
     """
     try:
-        item = await asyncio.wait_for(wake.get(), timeout=job_events.POLL_SECONDS)
+        item = await asyncio.wait_for(wake.get(), timeout=job_stream.POLL_SECONDS)
     except asyncio.TimeoutError:
-        return False
+        return False, True
     closed = item is None
-    # 队列里可能已经堆了一串唤醒：一次排空，哨兵也可能排在事件后面。
     while not wake.empty():
         queued = wake.get_nowait()
         if queued is None:
             closed = True
-    return closed
+    return closed, False
 
 
 def _flush_before_snapshot(runtime: JobRuntime) -> int:
-    """取快照之前把在途事件补写进表，返回快照游标。
-
-    **为什么必须先补写**：内存快照是「全部已应用事件」的视图，而游标是「最后一条已落盘
-    事件」的 id。若还有事件在内存缓冲里没落盘，快照就领先游标——拿着这个游标续读的
-    读者会把那一段再收一遍（重复正文）。补写与快照在同一个无 await 临界区里完成，
-    所以补写之后「快照内容 == 游标之前的事件之和」严格成立。
-
-    没有在途事件时不做任何写：游标就是已有的 `last_event_id`，快照与它天然一致。
-    """
+    """取快照之前把在途事件补写进表，返回快照游标。"""
     if not runtime.pending_events:
         return runtime.last_event_id
-    return _flush_now(runtime)
+    return job_stream.flush_now(runtime, wake=False)
 
 
 async def _db_stream(
     owner_id: int, job_id: int, cursor: int | None
 ) -> AsyncIterator[StreamEvent]:
-    """运行时未命中时的订阅：DB 快照兜底（或按游标回放已落盘事件）。
-
-    - 不带游标（刷新 / 新读者）：先 `snapshot`（正文取 `draft_content`，游标取
-      `MAX(job_events.id)`——两者在同一笔事务里写过，所以快照内容覆盖到该游标为止），
-      再补发失败原因与回执，然后结束。**不回放过程日志**（否则每次刷新都重演一遍）。
-    - 带游标：不重发快照，只把游标之后的已落盘事件发完（一个短循环，读空即止）。
-      进程重启后运行时已不在，这里就是「把断线期间落盘的那一段补给你」的唯一通道。
-    """
+    """运行时未命中时的订阅：DB 快照兜底（或按游标回放已落盘事件）。"""
     with session_scope() as session:
         job = GenerationJobRepository(session).get(owner_id, job_id)
         row = job.model_dump() if job else None
@@ -639,7 +546,7 @@ async def _db_stream(
     if row is None:
         return
     if cursor is None:
-        snapshot = _db_snapshot_event(row)
+        snapshot = job_stream.snapshot_from_row(row)
         snapshot.event_id = snapshot_cursor
         yield snapshot
         status = str(row.get("status") or "")
@@ -647,13 +554,13 @@ async def _db_stream(
         # 只有真失败补一条 error：已取消 / 被取代按状态展示即可（AC4 / AC5）。
         if status == STATUS_FAILED:
             yield _failure_event(code, str(row.get("error_message") or ""))
-        usage = parse_usage(row.get("usage"))
+        usage = job_stream.parse_usage(row.get("usage"))
         if usage is not None and status not in ACTIVE_STATUSES:
-            yield _run_summary_event(usage)
+            yield job_stream.run_summary_event(usage)
         return
     current = cursor
     while True:
-        events, current = job_events.read_after(job_id, current)
+        events, current = job_stream.read_after(job_id, current)
         if not events:
             return
         for event in events:
@@ -663,26 +570,7 @@ async def _db_stream(
 async def open_stream(
     owner_id: int, job_id: int, cursor: int | None = None
 ) -> AsyncIterator[StreamEvent]:
-    """订阅一个任务的事件流：**按游标读表**，先快照（不带游标时）再追新事件。
-
-    ## 游标
-
-    `cursor` 是客户端手里**已经收到的最后一条事件**的 id（事件 `data.cursor` 给出）。
-    带上它就只读 `id > cursor` 的那些行——断线重连因此不重不漏；多个读者各持各的游标，
-    互不影响。不带游标（刷新 / 新读者）则先发一份快照 + 快照游标，**不回放历史**。
-
-    ## 数据通道与唤醒
-
-    数据只从 `job_events` 读；进程内的 `job_bus` 只负责**叫醒**（与 Postgres NOTIFY
-    同角色：有上限、无监听者即丢、不保证送达）。没有唤醒时靠 `POLL_SECONDS` 轮询兜底，
-    所以「通知丢了」只影响延迟，不影响正确性。
-
-    ## 无 await 临界区
-
-    带快照的那条路上，「补写在途事件 → 取快照 → 订阅唤醒队列」之间**一次都不让出
-    事件循环**：一旦让出，任务就可能在这段窗口里产事件（既没进快照、也没被唤醒队列
-    记下），表现为「快照与续流之间缺一段」。
-    """
+    """订阅一个任务的事件流：**按游标读表**，先快照（不带游标时）再追新事件。"""
     runtime = _RUNTIMES.get(job_id)
     if runtime is not None and runtime.owner_id != owner_id:
         runtime = None
@@ -694,7 +582,7 @@ async def open_stream(
     # —— 无 await 临界区 ——
     if cursor is None:
         snapshot_cursor = _flush_before_snapshot(runtime)
-        snapshot: StreamEvent | None = _snapshot_event(runtime)
+        snapshot: StreamEvent | None = job_stream.snapshot_from_runtime(runtime)
         snapshot.event_id = snapshot_cursor
         start = snapshot_cursor
     else:
@@ -719,17 +607,13 @@ async def open_stream(
                 saw_error = True
 
         while True:
-            events, current = job_events.read_after(job_id, current)
+            events, current = job_stream.read_after(job_id, current)
             if not events and not closed and not _is_terminal(runtime):
-                # 表里还没有新行，但运行时里躺着还没落盘的增量：替写者把它们合并写下去。
-                #
-                # 为什么是**读者**来写：写者只在「来下一个事件时」检查合并写窗口，
-                # 一旦它挂在模型调用上（一次调用可能几十秒），最后一段增量就会一直
-                # 留在内存里——表现为进度条卡住、而任务其实还在跑。轮询兜底必须能
-                # 推进**数据**，而不只是「醒过来再读一次空表」。
-                if runtime.pending_events:
+                closed, timed_out = await _wait_for_wake(wake)
+                # 仅在 250ms 轮询超时且写者仍未落盘时替写者补刷，不击穿 300ms / 4KB 合并写窗口。
+                if timed_out and not closed and not _is_terminal(runtime) and runtime.pending_events:
                     try:
-                        _flush_now(runtime, progress=False)
+                        job_stream.flush_now(runtime, progress=False, wake=False)
                     except Exception:  # noqa: BLE001 - 写不进去不该打断订阅，下一轮再试
                         logger.warning(
                             "订阅侧合并写失败，下一轮重试",
@@ -739,8 +623,6 @@ async def open_stream(
                                 "request_id": current_request_id(),
                             },
                         )
-                    continue  # 刚落盘的事件可能就有人要读，立刻再读一遍
-                closed = await _wait_for_wake(wake)
                 continue
             for event in events:
                 _observe(event)
@@ -748,7 +630,7 @@ async def open_stream(
             if _is_terminal(runtime):
                 # 终态与收尾事件同一笔提交：醒来先读空剩余行（含 run_summary），再收尾。
                 while True:
-                    more, current = job_events.read_after(job_id, current)
+                    more, current = job_stream.read_after(job_id, current)
                     if not more:
                         break
                     for event in more:

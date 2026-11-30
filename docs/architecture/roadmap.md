@@ -319,7 +319,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 **范围**：可重试失败**回排队之前先等一段时间**，按错误类型区分，避免连续限流在几十秒内把重试次数耗光。本票只把「到期」这个判据落库并用例化——**调度循环当时仍然不存在**（原计划挂在 #89；#89 实际只做了管理端指标）。→ 后续已接上，见 §13。
 
 - **迁移 `0006`**：`generation_jobs.next_run_at`，`VARCHAR(32) NOT NULL DEFAULT ''`，`down_revision = "0005"`。空串 = **立即到期**（不是「没有值」），于是到期判据只有一种形状。
-- **错误码 → 退避秒数的唯一映射表**：`backend/src/backend/services/job_backoff.py` 的 `BACKOFF_SECONDS`——限流（`INVALID_REQUEST`，仓库里 HTTP 429 的稳定码）**30 秒**、上游 5xx（`LLM_UPSTREAM_ERROR`）**10 秒**、超时（`LEASE_EXPIRED`）**5 秒**、其余兜底 5 秒。按 **code 值**分类，不看中文文案 / `detail`；调用方一个数字都不写。
+- **错误码 → 退避秒数的唯一映射表**：`BACKOFF_SECONDS`（原 `job_backoff.py`，票 #108 已折叠进 `backend/src/backend/services/job_state.py`）——限流（`INVALID_REQUEST`，仓库里 HTTP 429 的稳定码）**30 秒**、上游 5xx（`LLM_UPSTREAM_ERROR`）**10 秒**、超时（`LEASE_EXPIRED`）**5 秒**、其余兜底 5 秒。按 **code 值**分类，不看中文文案 / `detail`；调用方一个数字都不写。
 - **写入点只有一处**：`job_state.transition(REQUEUE, …)` 把「退避 + 清租约 + `updated_at` + 账本」压进同一条条件 UPDATE、同一个事务（不存在「已回排队但还能被立刻领走」的窗口，也不存在收尾之外的第二条写路径）。
 - **到期闸门与排队顺序各只有一处定义**（`repositories/generation_job_repo.py` 的 `_due_now` / `_queue_order`）：
 
@@ -827,11 +827,11 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | --- | --- | --- | --- |
 | **#105** | T1 | 文档规格深模块 + 全管线共享 KV 缓存前缀 + 澄清归档 + 缓存计量底座 | 已实现 |
 | **#106** | T6 | 管理端跨端契约守卫、现网双 Bug 修复、本地时间统一与后台单事务 | 已实现 |
-| **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 待开始 |
-| **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 阻塞于 #105 |
+| **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 已实现 |
+| **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 待开始 |
 | **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 待开始 |
 | **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 阻塞于 #110 |
-| **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 阻塞于 #108 |
+| **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 待开始 |
 | **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 阻塞于 #109 |
 
 ### 16.2 本票 #105（T1）范围与验收
@@ -858,5 +858,15 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 新增管理端用例：`frontend_admin/src/__tests__/format.spec.ts`（3 条），并在 `jobs.spec.ts` / `config.spec.ts` / `dashboard.spec.ts` 补现网双 Bug 与缓存展示回归用例。
    - 后端离线回归：`cd backend && uv run pytest -q`（1539 passed + 修复后 `test_admin_stats.py` 17 passed + `test_closeout_docs.py` 6 passed，实测基线 **1540** 条收集；PR CI 全量跑 1540/1540）。
    - 管理端离线回归：`cd frontend_admin && npm run test:unit && npm run build` → **131 passed / 14 文件**，`vue-tsc --build` + `vite build` 通过。
+
+### 16.4 本票 #108（T3）范围与验收
+
+1. **修合并写击穿与轻量唤醒**：合并 `job_runtime_events` / `job_events` / `job_snapshot` / `job_bus` 为 `backend/src/backend/services/job_stream.py`；唤醒信号仅在 `job_events` 事务提交后发出，订阅侧仅在 250ms 轮询超时才替写者补刷；统一内存与 DB 快照键集合，删零调用 `cursor_of`。
+2. **修内存双脑与幽灵 `cancelling`**：`REQUEST_CANCEL` 命中运行中任务时同步把 `runtime.status` 置为 `cancelling`（保护其不被后续 `SUPERSEDE` 污染）；`rows == 0` 绝不修改内存运行时。
+3. **深化生命周期与自动结算**：`job_state.py` 折叠 `job_backoff.py`、新增 `cancel(..., force=True)` 替代 `admin_service._force_cancel`，并在外部事务提交后通过会话钩子自动结算内存（消灭 9 处手动 `settle_after_commit`）；`job_finalize.py` 合并两段重复闸门回退，并将 `solution_exists` 移入收尾事务内。
+4. **复测与收口**：
+   - 新增行为用例：`backend/tests/test_job_lifecycle_and_stream.py`（6 条，全经公开任务单接缝验证：30 条短增量在线订阅下合并写不击穿、`rows == 0` 绝不污染内存、`REQUEST_CANCEL` 同步置内存 `cancelling` 并阻止 `SUPERSEDE`、`unit_of_work()` 提交自动结算/回滚不结算、`cancel(..., force=True)` 替代 `admin_service._force_cancel`、内存与 DB 兜底快照通过 `open_stream` 键集合逐字一致且 5 个旧碎片文件与 `cursor_of` 已删除）。
+   - 同步清理 24 份测试导入至 `job_stream` / `job_state`，为 3 条原依赖未合并写竞态的流式测试补上门闩同步。
+   - 后端全量离线回归：`cd backend && uv run pytest -q` → **1546 passed / 0 failed / 0 skipped**（实测基线 1546 条 = 原 1540 + 本票新增 6 条；`test_closeout_docs.py` 与 `test_no_internal_positioning.py` 全绿）。
 
 

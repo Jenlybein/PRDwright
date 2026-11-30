@@ -50,10 +50,9 @@ from backend.repositories.generation_job_repo import (
     STATUS_SUCCEEDED,
     STATUS_SUPERSEDED,
 )
-from backend.services import document_store, job_events, job_state, solution_service
-from backend.services.job_bus import job_bus
+from backend.repositories.solution_repo import SolutionRepository
+from backend.services import document_store, job_state, job_stream
 from backend.services.job_product_kind import _target_product_kind
-from backend.services.job_runtime_events import _draft, _run_summary_event, _summary_data
 
 if TYPE_CHECKING:
     from backend.services.job_runtime import JobRuntime
@@ -123,47 +122,51 @@ def _closeout_once(
     error_code: str,
     error_message: str,
 ) -> job_state.TransitionResult:
-    """**一个事务**里跑完一次收尾：状态机 → 账本 → 正文/结论，任一步抛错整批回滚。
+    """**一个事务**里跑完一次收尾：方案在场检查 → 状态机 → 账本 → 过程事件 → 正文/结论。
 
-    顺序与 spec 一致（状态机条件写在前，后续副作用只有「占住终态」才做）：
-    `transition` 改到 0 行 = 本次结果被丢弃，那就什么都不写（正文也不写，否则晚到的
-    执行者会覆盖别人已经写好的终态；#79 的口径）。
-
-    返回值是 `TransitionResult`；调用方在提交之后才结算内存、写日志、广播回执。
-
-    **执行权（#82）**：收尾的条件写带上本轮的 `lease_token`——状态仍是执行中、凭证仍是
-    这一轮、到期时间还没过，三条同时成立才改到那一行。旧执行者的晚到收尾因此是 0 行。
-
-    ## 七态（票 #84）下的四个结局
-
-    - `succeeded`：`SUCCEED`（正文 / 结论照常写）；
-    - `failed`：`FAIL`（失败收尾可能落一版「部分完成」正文；重审失败写 `review_failed_at`）；
-    - `cancelled`：`CONFIRM_CANCEL`（取消确认，清租约，半截正文与用量同样落下来；
-      **不写 `review_failed_at`**——用户主动停止不是审核失败）；
-    - `superseded`：`CONFIRM_SUPERSEDED`（登记路径已经落了终态，这里只补一次载荷，
-      **不写正文**——同一份文档已经有更新的任务接手）。
+    - 方案存在性与状态机条件写在同一 `session_scope()` 内完成（票 #108），杜绝
+      「检查时方案还在、落库时方案已删」的跨事务窗口；
+    - 传入 `runtime=runtime` 后，事务提交由 `job_state` 自动结算内存、回滚自动丢弃；
+    - `transition` 改到 0 行 = 本次结果被丢弃，什么都不写；
+    - 任一步抛错整批回滚（任务仍为 `running`，不谎报成功）。
     """
-    event = _event_of(status)
-    # 失败 / 取消收尾可能要把「已经写出来的正文」落成一版部分完成（票 #85）。这份内容在
-    # **改终态之前**就算好：任务行的 `partial` 与正文写入必须同一条语句 / 同一个事务。
-    # 被取代不写正文（AC 口径：本次结果不再写入）。
-    partial_content = (
-        "" if status == STATUS_SUCCEEDED else _partial_document_content(runtime, draft)
-    )
-    if status == STATUS_SUPERSEDED:
-        partial_content = ""
-    payload = _finish_payload(
-        runtime,
-        summary,
-        draft,
-        # 成功收尾的「部分完成」来自 `done.partial`；失败 / 取消的则来自
-        # 「这次真的写出了一版部分完成正文」。
-        partial=bool(runtime.partial) if status == STATUS_SUCCEEDED else bool(partial_content),
-    )
     with session_scope() as session:
+        solution_present = (
+            True
+            if runtime.solution_id is None
+            else SolutionRepository(session).exists(runtime.owner_id, runtime.solution_id)
+        )
+        if status == STATUS_SUCCEEDED and not solution_present:
+            # 删除与收尾可能赛跑：同事务内发现方案已没，改判取消，不写文档。
+            status = STATUS_CANCELLED
+            error_code = ""
+            error_message = "方案已删除，任务已取消"
+            summary["status"] = STATUS_CANCELLED
+            logger.warning(
+                "生成任务收尾时方案已不存在，不再写入文档",
+                extra={
+                    "event": "job.solution_gone",
+                    "job_id": runtime.job_id,
+                    "solution_id": runtime.solution_id,
+                },
+            )
+
+        event = _event_of(status)
+        partial_content = (
+            ""
+            if status in (STATUS_SUCCEEDED, STATUS_SUPERSEDED) or not solution_present
+            else _partial_document_content(runtime, draft, solution_present=solution_present)
+        )
+        payload = _finish_payload(
+            runtime,
+            summary,
+            draft,
+            partial=bool(runtime.partial) if status == STATUS_SUCCEEDED else bool(partial_content),
+        )
         result = job_state.transition(
             event,
             job_state.job_scope(runtime.owner_id, runtime.job_id),
+            runtime=runtime,
             payload=payload,
             error_code=error_code,
             error_message=error_message,
@@ -173,9 +176,9 @@ def _closeout_once(
         if not result.applied:
             return result
 
-        # 过程日志（#86）：待写事件 + 本次回执，与终态写**同一笔事务**提交。
-        cursor = job_events.flush_pending(
-            runtime, session, extra=(_run_summary_event(summary),)
+        # 过程日志（#86 / #108）：待写事件 + 本次回执，与终态写**同一笔事务**提交。
+        cursor = job_stream.flush_pending(
+            runtime, session, extra=(job_stream.run_summary_event(summary),)
         )
 
         if status == STATUS_SUCCEEDED:
@@ -197,14 +200,7 @@ def _closeout_once(
                         product_spec(runtime.kind).clarify_stage,
                     )
         elif status == STATUS_CANCELLED:
-            # 取消 / 用户停止：文档任务把已经写出来的正文落成一版部分完成（#85），
-            # 一个字都没写出来时不落版本。
-            #
-            # ⚠️ **取消不写 `review_failed_at`**（P0-2）：用户按停止 ≠ 审核失败。
-            # 从前这里对 `review` 任务也走 `_mark_review_failed`，于是「我自己停掉的」
-            # 会在审阅页显示成「审核失败」——把用户的主动意图说成一次失败。
-            # 取消的结局由 `status=cancelled` 表达（AC4），重审没有产出结论这一点
-            # 也已经写在任务的终态里，不需要另记一次「失败时间」。
+            # 取消不写 review_failed_at（用户主动停止不是审核失败），仅落半截正文。
             if runtime.kind != "review" and partial_content:
                 _write_partial_document(runtime, summary, partial_content, session=session)
         elif status == STATUS_FAILED:
@@ -214,7 +210,7 @@ def _closeout_once(
                 _write_partial_document(runtime, summary, partial_content, session=session)
         # superseded：终态已由登记路径落下，这里只补载荷（正文不写）。
     # 事务提交之后才清空待写缓冲：整批回滚时那一批事件必须还在（下一次收尾重写）。
-    job_events.mark_flushed(runtime, cursor)
+    job_stream.mark_flushed(runtime, cursor)
     return result
 
 
@@ -249,11 +245,6 @@ def _gate_failure_event(code: str, message: str) -> StreamEvent:
     )
 
 
-def _publish_gate_failure(runtime: JobRuntime, event: StreamEvent) -> None:
-    """把上面那条事件广播给仍连着的订阅者（唤醒用；数据已在表里）。"""
-    job_bus.publish(runtime.job_id, event)
-
-
 def _finalize(
     runtime: JobRuntime,
     status: str,
@@ -261,38 +252,9 @@ def _finalize(
     error_code: str = "",
     error_message: str = "",
 ) -> None:
-    """收尾：置终态、落库（含用量）、**成功时把正文写进 `documents`**、广播 `run_summary`。
+    """收尾：置终态、落库（含用量）、成功时写正文/结论、提交后唤醒订阅者。
 
-    保留运行时（直到 `run_job` 的 finally）让已订阅者把这一条读完。
-
-    ## 结局怎么定（七态，票 #84）
-
-    调用方给的 `status` 只是「本来想落什么」；三条**意图标记**优先于它：
-
-    - `runtime.cancelled`（用户按停止 / 删方案 / 删账号 / 排空）→ **已取消**；
-    - `runtime.superseded`（同一份文档已有更新的任务接手）→ **被取代**；
-    - 成功收尾时方案已经不存在 → **已取消**（方案没了，正文无处可写）。
-
-    三者的 `error_code` 一律是空串：状态由 `status` 表达（AC4）。
-
-    ## 成功与失败 / 取消都落正文，但落法不同（票 #85）
-
-    - 成功 → 追加 / 就地写入这一版的完整正文；
-    - 失败 / 取消 → 已生成的内容**追加**成一版 `partial=true` 的正文，不覆写当前完整正文；
-    - **被取代例外**：那种结局的口径是「本次结果不再写入」。
-
-    ## 幂等闸（#79）
-    进来先看内存那份状态：**已经终态就直接返回**，不落库、不写稿、不广播。
-    内存闸之外还有一道数据库闸：终态写是条件更新，改到 0 行同样丢弃本次结果。
-
-    ## 原子收尾（#81）
-    成功收尾的五件事在同一事务里（见 `_closeout_once`）。写正文失败时整批回滚，任务
-    **保持执行中**，留一条 `job.closeout_rolled_back` warning 交给恢复机制。
-
-    Args:
-        status: 本次想落的结局（`succeeded` / `failed` / `cancelled`）。
-        error_code / error_message: 调用方已知的失败原因（排空取消传原因文案）。
-            留空时用运行时的失败意图（上游 `error` 事件 / 兜底异常已经记下）。
+    内存结算由 `job_state` 在事务提交后自动完成；事务回滚时内存与缓冲均保持原状。
     """
     # —— 内存闸：本协程的第二次收尾到此为止 ——
     if runtime.status not in (STATUS_RUNNING, STATUS_CANCELLING):
@@ -312,37 +274,17 @@ def _finalize(
     if runtime.cancelled or status == STATUS_CANCELLED:
         status = STATUS_CANCELLED
         if not error_message:
-            # 取消原因优先用「请求取消」那一刻记下的文案（用户停止 / 方案被删 / 排空），
-            # 只有缺口时才退回默认句。对话的两种来源还要再分开一次。
             error_message = runtime.cancel_message or (
                 "已停止生成"
                 if runtime.kind == "chat" and runtime.chat_interrupted
                 else "任务已取消"
             )
     elif runtime.superseded:
-        # 同一份文档已经被更晚的任务接手：本次结果不能落库，否则会把新稿盖回旧版。
         status = STATUS_SUPERSEDED
         error_message = "被同一份文档的新任务取代，本次结果不再写入"
-    elif status == STATUS_SUCCEEDED and runtime.solution_id is not None and not (
-        solution_service.solution_exists(runtime.owner_id, runtime.solution_id)
-    ):
-        # 删除与收尾可能赛跑：方案没了，这次成功无处可写。两件事同义：
-        # 「没有可落正文的地方」= 任务被取消（不是失败）。
-        status = STATUS_CANCELLED
-        error_message = "方案已删除，任务已取消"
-        logger.warning(
-            "生成任务收尾时方案已不存在，不再写入文档",
-            extra={
-                "event": "job.solution_gone",
-                "job_id": runtime.job_id,
-                "solution_id": runtime.solution_id,
-            },
-        )
 
-    draft = _draft(runtime)
-    summary = _summary_data(runtime, status)
-    prompt_tokens = int(summary.get("prompt_tokens") or 0)
-    completion_tokens = int(summary.get("completion_tokens") or 0)
+    draft = job_stream.draft_of(runtime)
+    summary = job_stream.summary_data(runtime, status)
 
     if status == STATUS_SUCCEEDED:
         requested_code = ""
@@ -354,7 +296,6 @@ def _finalize(
         requested_code = ""
         requested_message = error_message or "任务已取消"
     else:
-        # 失败：没有明确原因时记成内部错误，而不是留空。
         requested_code = error_code or runtime.error_code or ErrorCode.INTERNAL_ERROR.value
         requested_message = error_message or runtime.error_message or "生成失败"
 
@@ -368,14 +309,22 @@ def _finalize(
             error_message=requested_message,
         )
     except _ReviewGateFailure as failure:
-        _finalize_review_gate_failure(runtime, failure.failure, draft)
+        _finalize_gate_failure(
+            runtime,
+            draft,
+            error_code=failure.failure.error_code,
+            error_message=failure.failure.error_message,
+        )
         return
     except _CloseoutVersionConflict:
-        _finalize_version_conflict(runtime, draft)
+        _finalize_gate_failure(
+            runtime,
+            draft,
+            error_code=ErrorCode.CONTENT_CHANGED.value,
+            error_message=document_store.VERSION_CONFLICT_MESSAGE,
+        )
         return
     except Exception:  # noqa: BLE001 - 收尾整体兜底：整批已回滚，任务保持执行中
-        # 这里**不**再判 failed：事务回滚后库里那一行仍是 running，凭空判死会让「这次
-        # 没写进去」变成一次说不清的失败；正确处置是保持执行中、留痕、由恢复机制接手。
         logger.warning(
             "收尾事务失败，整批回滚，任务保持执行中（由恢复机制接手）",
             extra={
@@ -392,20 +341,10 @@ def _finalize(
         return
 
     if not result.applied:
-        # 改到 0 行：本次结果被丢弃（`job_state` 已留丢弃日志），不写稿、不广播。
-        job_state.settle_after_commit(
-            result, job_state.job_scope(runtime.owner_id, runtime.job_id)
-        )
+        # 改到 0 行：本次结果被丢弃（`job_state` 已留丢弃日志、不改内存），不写稿、不唤醒。
         return
 
-    job_state.settle_after_commit(
-        result, job_state.job_scope(runtime.owner_id, runtime.job_id)
-    )
     settled_status = runtime.status or status
-
-    # 终态日志：无论成功、失败、被取消还是被顶替，都从这里落一条，让日志页能把
-    # 「这一次生成」的结局与 `job.started` 首尾对齐。归属字段带全，
-    # `request_id` 显式传（落库线程读不到 ContextVar）。
     logger.info(
         "生成任务收尾：%s",
         settled_status,
@@ -424,41 +363,39 @@ def _finalize(
         },
     )
 
-    # 对话的产物是一条轮次，不是文档。**必须在广播之前写**：前端收到 `run_summary`
-    # 后会去拉轮次表，晚一步就会拉到「还没有这一轮」的空列表，表现为
-    # 「生成完了但界面没这条消息」——而刷新一次又出现了，最难查。
+    # 对话的产物是一条轮次，必须在唤醒订阅者之前写完：前端收到 `run_summary` 后会立刻拉轮次表。
     if runtime.kind == "chat":
         _write_chat_turn(runtime)
 
-    job_bus.publish(runtime.job_id, _run_summary_event(summary))
+    job_stream.job_bus.wake(runtime.job_id)
 
 
-def _finalize_review_gate_failure(
-    runtime: JobRuntime, failure: _ReviewWriteFailure, draft: str
+def _finalize_gate_failure(
+    runtime: JobRuntime,
+    draft: str,
+    *,
+    error_code: str,
+    error_message: str,
 ) -> None:
-    """重审结论写不进去：第二笔事务**只**落失败（含账本与失败时间戳）。
+    """收尾闸门失败（重审结论写不进去 / 版本锁拒绝）的统一回退事务（票 #108 合并两段重复逻辑）。
 
-    第一笔事务（声称成功）已经整批回滚——状态、账本、结论都没留下；这一笔把任务如实
-    判为 failed，并补一条 `error` 事件给仍连着的订阅者。
+    第一笔成功事务已经整批回滚；这里开第二笔只落 `failed` 的事务，将 `error` 事件与
+    `run_summary` 一同写进 `job_events`，提交后由 `job_state` 自动结算内存再唤醒订阅者。
     """
-    status = "failed"
-    summary = _summary_data(runtime, status)
-    failure_event = _gate_failure_event(failure.error_code, failure.error_message)
-    # 与「改判失败」同一笔事务进过程日志（见 `_gate_failure_event` 的说明）
-    job_events.record(runtime, failure_event)
+    status = STATUS_FAILED
+    summary = job_stream.summary_data(runtime, status)
+    failure_event = _gate_failure_event(error_code, error_message)
+    job_stream.record(runtime, failure_event)
     try:
         result = _closeout_once(
             runtime,
             status,
             summary,
             draft,
-            error_code=failure.error_code,
-            error_message=failure.error_message,
+            error_code=error_code,
+            error_message=error_message,
         )
         if result.applied:
-            job_state.settle_after_commit(
-                result, job_state.job_scope(runtime.owner_id, runtime.job_id)
-            )
             settled_status = runtime.status or status
             logger.info(
                 "生成任务收尾：%s",
@@ -473,16 +410,11 @@ def _finalize_review_gate_failure(
                     "total_calls": summary.get("total_calls"),
                     "prompt_tokens": summary.get("prompt_tokens"),
                     "completion_tokens": summary.get("completion_tokens"),
-                    "error_code": failure.error_code,
+                    "error_code": error_code,
                     "request_id": current_request_id(),
                 },
             )
-            _publish_gate_failure(runtime, failure_event)
-            job_bus.publish(runtime.job_id, _run_summary_event(summary))
-        else:
-            job_state.settle_after_commit(
-                result, job_state.job_scope(runtime.owner_id, runtime.job_id)
-            )
+            job_stream.job_bus.wake(runtime.job_id)
     except Exception:  # noqa: BLE001 - 失败事务也写不进去：保持执行中，交给恢复机制
         logger.warning(
             "收尾失败事务写不进去，任务保持执行中（由恢复机制接手）",
@@ -492,72 +424,7 @@ def _finalize_review_gate_failure(
                 "user_id": runtime.owner_id,
                 "kind": runtime.kind,
                 "attempted_status": status,
-                "error_code": failure.error_code,
-                "request_id": current_request_id(),
-            },
-            exc_info=True,
-        )
-
-
-def _finalize_version_conflict(runtime: JobRuntime, draft: str) -> None:
-    """就地改写被版本锁拒绝：整批回滚后以 `CONTENT_CHANGED` 判失败并说明原因。
-
-    用户看到的正是「正文已被更新，请刷新后重试」——这时候覆盖回去会把别人（通常是刚
-    生成完的那一版）的正文悄悄抹掉，比失败更糟。
-    """
-    status = "failed"
-    summary = _summary_data(runtime, status)
-    code = ErrorCode.CONTENT_CHANGED.value
-    message = document_store.VERSION_CONFLICT_MESSAGE
-    failure_event = _gate_failure_event(code, message)
-    # 与「改判失败」同一笔事务进过程日志：按游标续读的读者也要看到这条原因
-    job_events.record(runtime, failure_event)
-    try:
-        result = _closeout_once(
-            runtime,
-            status,
-            summary,
-            draft,
-            error_code=code,
-            error_message=message,
-        )
-        if result.applied:
-            job_state.settle_after_commit(
-                result, job_state.job_scope(runtime.owner_id, runtime.job_id)
-            )
-            logger.info(
-                "生成任务收尾：%s",
-                runtime.status or status,
-                extra={
-                    "event": f"job.{runtime.status or status}",
-                    "job_id": runtime.job_id,
-                    "user_id": runtime.owner_id,
-                    "solution_id": runtime.solution_id,
-                    "kind": runtime.kind,
-                    "duration_ms": summary.get("duration_ms"),
-                    "total_calls": summary.get("total_calls"),
-                    "prompt_tokens": summary.get("prompt_tokens"),
-                    "completion_tokens": summary.get("completion_tokens"),
-                    "error_code": code,
-                    "request_id": current_request_id(),
-                },
-            )
-            _publish_gate_failure(runtime, failure_event)
-            job_bus.publish(runtime.job_id, _run_summary_event(summary))
-        else:
-            job_state.settle_after_commit(
-                result, job_state.job_scope(runtime.owner_id, runtime.job_id)
-            )
-    except Exception:  # noqa: BLE001 - 失败事务也写不进去：保持执行中，交给恢复机制
-        logger.warning(
-            "收尾失败事务写不进去，任务保持执行中（由恢复机制接手）",
-            extra={
-                "event": "job.closeout_rolled_back",
-                "job_id": runtime.job_id,
-                "user_id": runtime.owner_id,
-                "kind": runtime.kind,
-                "attempted_status": status,
-                "error_code": code,
+                "error_code": error_code,
                 "request_id": current_request_id(),
             },
             exc_info=True,
@@ -625,10 +492,8 @@ def _write_chat_turn(runtime: JobRuntime) -> None:
     """
     if runtime.solution_id is None or not runtime.chat_stage:
         return
-    if not solution_service.solution_exists(runtime.owner_id, runtime.solution_id):
-        return
     # 优先用定稿正文；没有 `done`（出错 / 被停止）时退回「已定稿 + 实时缓冲」的尽力还原
-    content = (runtime.final_reply or "").strip() or _draft(runtime).strip()
+    content = (runtime.final_reply or "").strip() or job_stream.draft_of(runtime).strip()
     asks = runtime.chat_asks or None
     tool_calls = runtime.chat_tool_calls or None
     # 跳过的判据是「这一轮没有任何用户可见内容」，**不是**「正文是空串」：
@@ -638,10 +503,10 @@ def _write_chat_turn(runtime: JobRuntime) -> None:
     if not content and not asks and not tool_calls:
         return
     try:
-        # 轮次与会话 id 必须在**同一个事务**里写：只落轮次而没落会话 id，
-        # 下一轮续聊就会重放历史（正确但慢）；反之只落会话 id 而没落轮次，
-        # 上下文里会缺一条助手回复——那是不报错的错。
+        # 轮次与会话 id 必须在**同一个事务**里写（同时在事务内确认方案仍在）。
         with session_scope() as session:
+            if not SolutionRepository(session).exists(runtime.owner_id, runtime.solution_id):
+                return
             ChatTurnRepository(session).create(
                 runtime.owner_id,
                 runtime.solution_id,
@@ -739,38 +604,17 @@ def _build_derived_from(
     return {"derived_from": derived}
 
 
-def _partial_document_content(runtime: JobRuntime, draft: str) -> str:
-    """失败收尾时「值得升格成一版「部分完成」」的正文；空串表示没有可落的内容。
-
-    判据有三条，缺一不可：
-
-    1. **不是被顶替**（`runtime.superseded`）：那种结局的口径是「本次结果不再写入」——
-       更晚的任务已经接手同一份文档，把这次的半截稿追加成当前版本会把新任务的工作按下去；
-    2. **方案还在**：用户删掉方案时，任务走的是「方案已删除，任务已取消」，这时把半截正文
-       写进一个已经不存在的方案是没有意义的事（文档会跟着方案一起没）；
-    3. **这份任务会产出整篇正文**（`_regenerates_whole_document`）：就地改写（optimize /
-       clarify）动的是当前版本的局部，追加一版半截改写会让「当前正文」变成残缺稿，
-       而那正是它本来要覆盖的那一版；`review` / `chat` 根本不产正文；
-    4. **确实写出了内容**：一个字都没有就没有「可用」可言，落个空版本只是给用户
-       一个点开是空的假产物。
-
-    正文取「定稿正文优先、否则尽力还原」：失败的生成通常没有 `done.reply`，
-    但若 `done` 已经到、随后才失败，定稿值才是权威的那一份。
-    """
-    if runtime.superseded:
-        return ""
-    if runtime.solution_id is None or not solution_service.solution_exists(
-        runtime.owner_id, runtime.solution_id
-    ):
-        # 方案没了 = 用户删掉了这份工作：宁可不写，也不留一份挂在已删方案上的幽灵版本。
+def _partial_document_content(
+    runtime: JobRuntime, draft: str, *, solution_present: bool = True
+) -> str:
+    """失败 / 取消收尾时「值得升格成一版「部分完成」」的正文；空串表示没有可落的内容。"""
+    if runtime.superseded or not solution_present or runtime.solution_id is None:
         return ""
     if not _regenerates_whole_document(runtime.kind):
         return ""
     if _document_kind(runtime) is None:
-        # 没有可挂的产物 → 没有可落的版本（宁可不写，也不写错位置）
         return ""
-    content = (runtime.final_reply or "").strip() or draft.strip()
-    return content
+    return (runtime.final_reply or "").strip() or draft.strip()
 
 
 def _write_partial_document(

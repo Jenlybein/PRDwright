@@ -33,7 +33,7 @@ from backend.services.auth_service import User
 from backend.services.job_drain import drain_controller
 from backend.services.job_fingerprint import compute_input_fingerprint
 from backend.services.job_product_kind import _ensure_product_kind
-from backend.services.job_snapshot import parse_usage
+from backend.services.job_stream import parse_usage
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 

@@ -72,7 +72,7 @@ from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.core.runtime_config import get_runtime_config
 from backend.repositories.generation_job_repo import GenerationJobRepository
-from backend.services import job_claimer, job_events, job_inputs, job_recovery, job_state
+from backend.services import job_claimer, job_inputs, job_recovery, job_state, job_stream
 from backend.services.job_registration import dispatch_registered
 from backend.services.job_ticket import (
     RegisteredJobTicket,
@@ -360,7 +360,7 @@ class JobScheduler:
 
     async def purge_events(self) -> int:
         """清理一批超过保留期的过程日志，返回删除行数（一轮）。"""
-        return await asyncio.to_thread(job_events.purge_expired_events)
+        return await asyncio.to_thread(job_stream.purge_expired_events)
 
 
 # 当前进程里在跑的那个循环。它是**观测句柄**：用例据此断言「生命周期结束后

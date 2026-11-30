@@ -19,7 +19,7 @@ import pytest
 from conftest import register, users
 
 from backend.services import document_service, document_store, job_service, job_runtime, llm_factory
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 from backend.services.pending_items import BEGIN_SENTINEL, END_SENTINEL
 from fakes import ScriptedLLM
 from ticket_support import run_ticket_to_completion

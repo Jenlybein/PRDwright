@@ -29,7 +29,7 @@ from conftest import register, users
 
 from backend.core.contracts import StreamEvent
 from backend.services import job_drain, job_service, job_runtime, job_ticket, job_wait
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 from dbsupport import connect
 
 

@@ -53,6 +53,8 @@ class JobRuntime:
     # 于是整条链路读到的是同一份：既满足「改了下次生成生效」，
     # 又保证「跑到一半不会参数漂移」。
     config: Any = None
+    # 与 DB 行同形的不可变配置投影（用于内存快照与 DB 快照键集合完全一致，票 #108）。
+    config_snapshot: dict[str, Any] = field(default_factory=dict)
     task: asyncio.Task | None = None
     failed: bool = False
     error_code: str = ""

@@ -264,21 +264,42 @@ def test_unknown_stage_is_rejected(client, alice):
 
 def test_cancel_stops_and_keeps_partial_reply(client, alice, monkeypatch):
     """用户按停止：轮次照样写、打上 interrupted，正文是已经流出的那部分。"""
+    from langchain_core.messages import AIMessageChunk
+
+    from backend.services import job_stream
+
     owner_id, solution_id = alice
-    llm = ScriptedLLM(["很长的一段", "还在继续说", "第三段"])
-    _use_llm(monkeypatch, llm)
-
-    seen: list = []
-
-    def _stop_on_first_chunk(event):
-        seen.append(event)
-        # 收到第一段增量就按停止：模拟「说到一半用户点了停止」
-        if event.type == "chunk" and not any(e.type == "run_summary" for e in seen):
-            job_service.cancel_job(owner_id, cancel_target[0])
-
-    cancel_target = [0]
+    # 合并写生效后，瞬时吐完的假流会被合并进收尾一笔；用门闩模拟「说到第一段时暂停，
+    # 等用户点停止后再继续」，确保测的是运行中的真实中断而非竞态。
+    monkeypatch.setattr(job_stream, "POLL_SECONDS", 0.02)
 
     async def scenario() -> int:
+        subscribed = asyncio.Event()
+        stop_issued = asyncio.Event()
+
+        class _GatedChatLLM(ScriptedLLM):
+            async def astream(self, messages):  # noqa: ANN001
+                self.calls.append(list(messages))
+                await asyncio.wait_for(subscribed.wait(), timeout=5.0)
+                yield AIMessageChunk(content="很长的一段")
+                await asyncio.wait_for(stop_issued.wait(), timeout=5.0)
+                yield AIMessageChunk(content="还在继续说")
+                yield AIMessageChunk(content="第三段")
+
+        _use_llm(monkeypatch, _GatedChatLLM())
+
+        seen: list = []
+        cancel_target = [0]
+
+        def _stop_on_first_chunk(event):
+            seen.append(event)
+            if event.type == "snapshot":
+                subscribed.set()
+            # 收到第一段增量就按停止：模拟「说到一半用户点了停止」
+            if event.type == "chunk" and not any(e.type == "run_summary" for e in seen):
+                job_service.cancel_job(owner_id, cancel_target[0])
+                stop_issued.set()
+
         registered, _ = await run_ticket_async(
             owner_id=owner_id,
             solution_id=solution_id,

@@ -31,7 +31,7 @@ from langchain_core.messages import AIMessageChunk, BaseMessage
 from backend.core.engine import session_scope
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.services import document_service, job_runtime, llm_factory
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 # 两类调用靠系统提示词区分：审核人设提示词里的特征词、与撰写人设（重写）的。
 # 口径与 `test_review_job.py` / `test_review_persistence.py` 一致。

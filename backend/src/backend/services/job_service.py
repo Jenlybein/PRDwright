@@ -8,7 +8,7 @@
 的抽象句柄问「还有哪些在跑 / 要不要等 / 超时取消哪几支」。
 
 旧入口 `create_job` / `dispatch` 与整块再导出已删，不设兼容期；
-`parse_usage` 归 `job_snapshot`、`JobRuntime` 归 `job_runtime`，
+`parse_usage` / 实时事件流归 `job_stream`、`JobRuntime` 归 `job_runtime`，
 调用方从它们真正所属的地方引用。流式事件形状、错误码、排空语义、
 失败不覆写、被取代与已取消分开等既有行为一条都不变。
 """

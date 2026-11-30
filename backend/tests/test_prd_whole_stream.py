@@ -26,7 +26,7 @@ from langchain_core.messages import AIMessageChunk, BaseMessage
 from backend.api.schemas import StreamEvent
 from backend.services import document_store, job_runtime
 from backend.services.document_service import DocumentService
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 # 审核人设（`DOC_REVIEW_SYSTEM_PROMPT`）里的特征词：用它区分「审核调用」
 REVIEW_MARKER = "技术文档评审员"

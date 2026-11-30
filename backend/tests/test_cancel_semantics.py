@@ -24,7 +24,7 @@ from conftest import job_create, job_get, job_claim, register, users
 
 from backend.core.contracts import StreamEvent
 from backend.services import document_store, job_runtime, job_service
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 from ticket_support import build_and_register, start_registered_job
 
 _TERMINAL = ("succeeded", "failed", "superseded", "cancelled")
