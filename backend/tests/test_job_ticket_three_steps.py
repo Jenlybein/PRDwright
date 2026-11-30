@@ -31,7 +31,7 @@ from backend.core.errors import AppError, ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.repositories.generation_job_repo import GenerationJobRepository
 from backend.services import conversation_service, document_service, job_service, job_runtime, solution_service
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 from fakes import ScriptedLLM
 
 
@@ -278,7 +278,7 @@ def test_build_has_no_side_effects_and_does_not_check_solution(alice, monkeypatc
 
     monkeypatch.setattr(solution_service, "solution_exists", _forbidden_solution)
     monkeypatch.setattr(SolutionRepository, "exists", _forbidden_solution)
-    monkeypatch.setattr(job_bus, "publish", _count_publish)
+    monkeypatch.setattr(job_bus, "wake", _count_publish)
 
     draft = module.build_job_ticket(
         owner_id=alice,

@@ -97,10 +97,13 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
 
+from sqlalchemy import event as sa_event
 from sqlmodel import Session
 
 from backend.core.clock import utc_now_text
@@ -121,7 +124,6 @@ from backend.repositories.job_attempt_repo import (
     OUTCOME_FAILED,
     JobAttemptRepository,
 )
-from backend.services import job_backoff
 from backend.services.job_runtime import _RUNTIMES
 
 if TYPE_CHECKING:
@@ -129,10 +131,58 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# 租约到期的 `error_code`：**不是** `ErrorCode` 成员（它不是模型层错误，只是「这一轮
-# 没跑成」的原因），由本模块统一给出，仓储与收尾都不再各写一份字面量。
-# 它是**失败原因**，不是状态：`failed + LEASE_EXPIRED` 说「为什么失败」。
+# 租约到期的 `error_code`：失败原因（不是状态）。
 CODE_LEASE_EXPIRED = "LEASE_EXPIRED"
+
+# ----------------------------------------------------------------------------
+# 失败退避映射（原 `job_backoff.py`，票 #108 折叠进状态机成为唯一真源）
+# ----------------------------------------------------------------------------
+
+BACKOFF_RATE_LIMITED_SECONDS = 30.0
+BACKOFF_UPSTREAM_SECONDS = 10.0
+BACKOFF_TIMEOUT_SECONDS = 5.0
+DEFAULT_BACKOFF_SECONDS = BACKOFF_TIMEOUT_SECONDS
+
+BACKOFF_SECONDS: dict[str, float] = {
+    "INVALID_REQUEST": BACKOFF_RATE_LIMITED_SECONDS,
+    "LLM_UPSTREAM_ERROR": BACKOFF_UPSTREAM_SECONDS,
+    "LEASE_EXPIRED": BACKOFF_TIMEOUT_SECONDS,
+}
+
+
+def backoff_seconds_for(error_code: str) -> float:
+    """这次失败该等多少秒（表外取值一律落 `DEFAULT_BACKOFF_SECONDS`）。"""
+    return BACKOFF_SECONDS.get(str(error_code or ""), DEFAULT_BACKOFF_SECONDS)
+
+
+def next_run_at_text(error_code: str, *, now_text: str = "") -> str:
+    """把「失败时刻 + 该等多久」折成 `next_run_at` 列的 ISO 文本。"""
+    base = now_text or utc_now_text()
+    return (
+        datetime.fromisoformat(base) + timedelta(seconds=backoff_seconds_for(error_code))
+    ).isoformat()
+
+
+@dataclass(frozen=True, slots=True)
+class Backoff:
+    """一次退避的可读形状（错误码 + 等多久 + 到点时刻）。"""
+
+    error_code: str
+    seconds: float
+    next_run_at: str
+
+
+def backoff_of(error_code: str, *, now_text: str = "") -> Backoff:
+    """按错误码算出这次退避的三件事（映射表仍只有 `BACKOFF_SECONDS` 一份）。"""
+    return Backoff(
+        error_code=str(error_code or ""),
+        seconds=backoff_seconds_for(error_code),
+        next_run_at=next_run_at_text(error_code, now_text=now_text),
+    )
+
+
+# 语义别名（与原 `job_backoff.seconds_for` / `job_backoff.of` 保持易读）
+seconds_for = backoff_seconds_for
 
 
 class JobEvent(StrEnum):
@@ -501,11 +551,11 @@ def _write(
         )
     elif event is JobEvent.REQUEUE:
         fence = lease_fence or LeaseFence(token="", expire_at="")
-        # 失败退避（#88）：回排队**不等于立刻能领**。该等多久由唯一映射表算
-        # （`services/job_backoff`，按错误码值查），写进 `next_run_at`，与清租约、
+        # 失败退避（#88 / #108）：回排队**不等于立刻能领**。该等多久由本模块的唯一映射表算
+        # （`BACKOFF_SECONDS` / `backoff_of`，按错误码值查），写进 `next_run_at`，与清租约、
         # 改回 pending、更新 `updated_at` 放在**同一条 UPDATE**里。
         requeue_now = now_text or utc_now_text()
-        backoff = job_backoff.of(error_code or _default_code(event), now_text=requeue_now)
+        backoff = backoff_of(error_code or _default_code(event), now_text=requeue_now)
         rows = repo.requeue_lease(
             owner_id,
             int(scope.job_id or 0),
@@ -730,14 +780,19 @@ def _settle(
     *,
     runtime: JobRuntime | None,
 ) -> None:
-    """把转换结果结算到内存（**内存侧唯一的写点**）。
+    """把转换结果结算到内存（**内存侧唯一的写点**，票 #108 收拢双脑）。
 
+    - **`rows == 0` 绝不改内存**：未命中任何行说明本次转换已被丢弃，禁止篡改运行时的
+      `status` / `cancelled` / `error_code`。
     - 抢占 / 回排队 / 判超时 / 取消兜底 **不结算**：前两者改的是租约（抢占时还没有
-      运行时），后两者面对的是**别的进程**（或已经消失）里的执行者，本进程不该替它
-      造一份终态（它能不能写结果由凭证判，不由内存状态判）。
-    - 请求取消 / 请求顶替只置**意图**：终态由那条协程自己收尾时结算。
+      运行时），后两者面对的是**别的进程**（或已经消失）里的执行者。
+    - `REQUEST_CANCEL` 命中运行中任务时同步写入 `target.status = STATUS_CANCELLING`
+      （消除幽灵 `cancelling`），批量单步收口命中 `cancelled` 时同步写终态。
+    - `SUPERSEDE` 跳过已进入 `STATUS_CANCELLING` 的运行时（内存与库严格同口径）。
     - 确认取消 / 确认顶替 / 成功 / 失败写终态与错误码。
     """
+    if not result.applied:
+        return
     if result.event in (
         JobEvent.CLAIM,
         JobEvent.REQUEUE,
@@ -750,9 +805,16 @@ def _settle(
     for target in targets:
         if result.event is JobEvent.REQUEST_CANCEL:
             request_cancel(target, result.error_message)
+            if result.status == STATUS_CANCELLING:
+                target.status = STATUS_CANCELLING
+            elif result.status == STATUS_CANCELLED:
+                target.status = STATUS_CANCELLED
+                target.failed = False
+                target.error_code = ""
+                target.error_message = result.error_message
             continue
         if result.event is JobEvent.SUPERSEDE:
-            # 「取消中」的那一支不带被顶替标记（P0-3）：库里那一行也没被改写
+            # 「取消中」的那一支不带被顶替标记（P0-3 / #108）：库里那一行也没被改写
             # （`SUPERSEDABLE_STATUSES` 不含 `cancelling`），内存与库必须同一个口径。
             if target.status != STATUS_CANCELLING:
                 request_supersede(target)
@@ -768,6 +830,51 @@ def _settle(
         target.failed = settled_status == STATUS_FAILED
         target.error_code = result.error_code
         target.error_message = result.error_message
+
+
+# ----------------------------------------------------------------------------
+# 外部事务提交后自动结算钩子（#108：消灭手动 settle_after_commit 配对）
+# ----------------------------------------------------------------------------
+
+_PENDING_SETTLEMENTS_KEY = "_job_state_pending_settlements"
+_HOOKED_KEY = "_job_state_settlement_hooked"
+
+
+def _on_after_commit(session: Session) -> None:
+    """事务提交成功后，按写入顺序把本事务登记的状态结果自动结算到内存。"""
+    pending: list[tuple[TransitionResult, JobScope, JobRuntime | None]] = session.info.pop(
+        _PENDING_SETTLEMENTS_KEY, []
+    )
+    for res, sc, rt in pending:
+        _settle(res, sc, runtime=rt)
+
+
+def _on_after_rollback(session: Session) -> None:
+    """事务回滚时丢弃全部待结算记录，内存纹丝不动。"""
+    session.info.pop(_PENDING_SETTLEMENTS_KEY, None)
+
+
+def _register_settlement(
+    session: Session,
+    result: TransitionResult,
+    scope: JobScope,
+    runtime: JobRuntime | None,
+) -> None:
+    """把本次转换挂到外部 `Session` 的 `after_commit` / `after_rollback` 钩子上。"""
+    if not result.applied:
+        return
+    if not session.info.get(_HOOKED_KEY):
+        sa_event.listen(session, "after_commit", _on_after_commit)
+        sa_event.listen(session, "after_rollback", _on_after_rollback)
+        session.info[_HOOKED_KEY] = True
+    session.info.setdefault(_PENDING_SETTLEMENTS_KEY, []).append((result, scope, runtime))
+
+
+@contextmanager
+def unit_of_work() -> Iterator[Session]:
+    """状态机工作单元：打开一次数据库事务，提交后自动结算内存，回滚自动丢弃。"""
+    with session_scope() as session:
+        yield session
 
 
 def _log_discard(event: JobEvent, scope: JobScope, rows: int, observed: str) -> None:
@@ -821,9 +928,10 @@ def transition(
         error_code: `FAIL` / `EXPIRE` / `REQUEUE` 的错误码（后两者留空取默认值）。
             ⚠️ 取消 / 顶替**不再写错误码**：状态由 `status` 表达（AC4）。
         error_message: 落进 `error_message`（以及账本摘要）的文案。
-        session: 调用方自己持有事务时传入（删方案 / 删账号 / 登记顶替要和别的写同生共死）。
-            传入时本函数**不结算内存**：调用方必须在事务提交之后调
-            `settle_after_commit(result, scope)`。
+        session: 调用方自己持有事务时传入（删方案 / 删账号 / 登记顶替 / 原子收尾要和
+            别的写同生共死）。传入时本函数把待结算结果挂在该 `Session` 的
+            `after_commit` / `after_rollback` 钩子上：事务提交后自动结算内存，回滚自动
+            丢弃，调用方不再手动配对结算。
         lease_grant: `CLAIM` 必填：这一轮的执行权。
         lease_token: 收尾 / 取消确认时带上**本轮凭证**（仓储据此叠「凭证仍是本轮」判据）。
         lease_fence: `REQUEUE` / `EXPIRE` / `EXPIRE_CANCELLING` 必填：恢复器扫描时读到的
@@ -831,7 +939,7 @@ def transition(
         now_text: 判据用的「现在」（留空取 `utc_now_text()`）。
 
     Returns:
-        `TransitionResult`：`rows == 0` 表示本次结果被丢弃（已留丢弃日志）。
+        `TransitionResult`：`rows == 0` 表示本次结果被丢弃（已留丢弃日志、不改内存）。
     """
     _validate(event, scope, payload, lease_grant, lease_fence)
 
@@ -868,6 +976,8 @@ def transition(
         )
         if result.discarded:
             _log_discard(event, scope, write.rows, write.observed_status)
+        else:
+            _register_settlement(session, result, scope, runtime)
         return result
 
     with session_scope() as own_session:
@@ -903,8 +1013,62 @@ def transition(
     )
     if result.discarded:
         _log_discard(event, scope, write.rows, write.observed_status)
-    _settle(result, scope, runtime=runtime)
+    else:
+        _settle(result, scope, runtime=runtime)
     return result
+
+
+def cancel(
+    scope: JobScope,
+    *,
+    runtime: JobRuntime | None = None,
+    error_message: str = "",
+    force: bool = False,
+    session: Session | None = None,
+) -> TransitionResult:
+    """取消语义入口：支持普通两阶段取消与管理员一步强取消（`force=True`，票 #108）。
+
+    - `force=False`：等同 `transition(REQUEST_CANCEL, ...)`，排队中一步落 `cancelled`，
+      执行中进 `cancelling` 并同步更新内存 `runtime.status = STATUS_CANCELLING`。
+    - `force=True`：在**同一事务**内先发 `REQUEST_CANCEL`，若落到 `cancelling` 则立刻
+      补发 `CONFIRM_CANCEL`（不校验租约凭证）一步落 `cancelled` 并清租约；提交后两条
+      结算按序生效（置 `runtime.cancelled = True` 且 `runtime.status = STATUS_CANCELLED`），
+      彻底替代 `admin_service._force_cancel` 穿透。
+    """
+    if not force:
+        return transition(
+            JobEvent.REQUEST_CANCEL,
+            scope,
+            runtime=runtime,
+            error_message=error_message,
+            session=session,
+        )
+
+    def _run_force(active_session: Session) -> TransitionResult:
+        requested = transition(
+            JobEvent.REQUEST_CANCEL,
+            scope,
+            runtime=runtime,
+            error_message=error_message,
+            session=active_session,
+        )
+        if not requested.applied:
+            return requested
+        if _scope_has_job(scope) and requested.status == STATUS_CANCELLING:
+            confirmed = transition(
+                JobEvent.CONFIRM_CANCEL,
+                scope,
+                runtime=runtime,
+                error_message=error_message or "任务已取消",
+                session=active_session,
+            )
+            return confirmed if confirmed.applied else requested
+        return requested
+
+    if session is not None:
+        return _run_force(session)
+    with unit_of_work() as own_session:
+        return _run_force(own_session)
 
 
 def _result(
@@ -943,15 +1107,6 @@ def _default_code(event: JobEvent) -> str:
     if event is JobEvent.REQUEUE or event is JobEvent.EXPIRE:
         return CODE_LEASE_EXPIRED
     return ""
-
-
-def settle_after_commit(result: TransitionResult, scope: JobScope) -> None:
-    """调用方持有事务时，**提交之后**把结果结算到内存（与 `transition(session=...)` 配对）。
-
-    为什么必须等提交：事务回滚时库里什么都没变，提前置内存标记会留下「协程停了、
-    库里还在跑」的错位。
-    """
-    _settle(result, scope, runtime=None)
 
 
 def note_failure(runtime: JobRuntime, *, error_code: str, error_message: str) -> None:

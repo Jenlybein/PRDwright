@@ -171,7 +171,7 @@ def test_db_projection_and_run_summary_share_one_frozen_provider(alice, monkeypa
     出口一致：DB 行的不可变投影，以及订阅者收到的回执；收尾也不覆写四列。
     """
     from backend.services import document_service
-    from backend.services.job_bus import job_bus
+    from backend.services.job_stream import job_bus
     from fakes import ScriptedLLM
     from ticket_support import run_ticket
 
@@ -265,7 +265,7 @@ def test_finalize_keeps_the_provider_columns_frozen_at_creation(alice, monkeypat
     import backend.core.runtime_config as rc
     from backend.core.providers import ProviderSpec
     from backend.services import document_service
-    from backend.services.job_bus import job_bus
+    from backend.services.job_stream import job_bus
     from fakes import ScriptedLLM
     from ticket_support import run_ticket_in_flight
 

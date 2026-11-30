@@ -22,7 +22,7 @@ from backend.services import (
     doc_skeleton,
     document_service,
     document_store,
-    job_bus,
+    job_stream,
     job_inputs,
     job_runtime,
     job_service,
@@ -37,10 +37,10 @@ from backend.services.stream_reply import astream_text
 @pytest.fixture(autouse=True)
 def _clean_job_state() -> Any:
     job_runtime.reset_for_tests()
-    job_bus.job_bus.reset_for_tests()
+    job_stream.job_bus.reset_for_tests()
     yield
     job_runtime.reset_for_tests()
-    job_bus.job_bus.reset_for_tests()
+    job_stream.job_bus.reset_for_tests()
 
 
 def _create_user(username: str) -> int:

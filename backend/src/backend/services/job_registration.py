@@ -85,10 +85,8 @@ def register_in_transaction(ticket: JobTicket) -> RegisteredJobTicket:
                 reused = int(reused_job.id or 0)
             else:
                 if ticket.kind != "chat":
-                    # 库行顶替：改道经状态机（#79），与内存标记是同一份期望条件、
-                    # 同一个入口，两处不可能再分叉。传 session 是为了让
-                    # 「顶替 + 建新行」同生共死。
-                    superseded = job_state.transition(
+                    # 库行顶替：经状态机在同事务内落库，提交后自动结算内存（回滚不污染内存）。
+                    job_state.transition(
                         job_state.JobEvent.SUPERSEDE,
                         job_state.supersede_scope(
                             ticket.owner_id, ticket.solution_id, ticket.kind
@@ -137,13 +135,6 @@ def register_in_transaction(ticket: JobTicket) -> RegisteredJobTicket:
             # 复用路径不落库、不顶替，也就没有内存标记要结算。
             return with_registered_identity(
                 ticket, job_id=reused, input_turn_id=0, reused=True
-            )
-
-        if ticket.kind != "chat":
-            # 事务提交之后才置内存标记：事务失败时不会留下「协程停了、库里还在跑」的错位。
-            job_state.settle_after_commit(
-                superseded,
-                job_state.supersede_scope(ticket.owner_id, ticket.solution_id, ticket.kind),
             )
 
         return with_registered_identity(ticket, job_id=job_id, input_turn_id=input_turn_id)
@@ -237,8 +228,9 @@ def dispatch_registered(ticket: RegisteredJobTicket, lease: job_claimer.Lease) -
     模型调用前靠它续租。派发不是「无脑起一支协程」，而是「领到了才起」。
     """
     config = ticket.runtime_config
-    # 计量器四格取深还原后的普通容器：与单②同源，且下游不必认识只读映射。
-    active = thaw_object(ticket.config_snapshot).get("active_provider") or {}
+    # 计量器四格与不可变配置投影同取自单②深还原后的普通容器（与 DB 兜底快照同源）。
+    config_snapshot = thaw_object(ticket.config_snapshot)
+    active = config_snapshot.get("active_provider") or {}
     meter = RunMeter(
         kind=ticket.kind,
         protocol=str(active.get("provider_protocol") or ""),
@@ -259,6 +251,7 @@ def dispatch_registered(ticket: RegisteredJobTicket, lease: job_claimer.Lease) -
         last_flush_at=time.monotonic(),
         meter=meter,
         config=config,
+        config_snapshot=config_snapshot if isinstance(config_snapshot, dict) else {},
         lease_owner=lease.lease_owner,
         lease_token=lease.token,
         lease_expire_at=lease.expire_at,

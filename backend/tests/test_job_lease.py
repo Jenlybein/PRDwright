@@ -39,7 +39,7 @@ from backend.core.contracts import StreamEvent
 from backend.core.engine import session, session_scope
 from backend.repositories.generation_job_repo import GenerationJobRepository
 from backend.repositories.job_attempt_repo import JobAttemptRepository
-from backend.services import job_backoff, job_claimer, job_state
+from backend.services import job_claimer, job_state
 from backend.services.stream_reply import astream_text
 from ticket_support import run_ticket_async
 
@@ -109,7 +109,7 @@ def _take_over(
         ),
         now_text=moment.isoformat(),
     ).applied
-    due = moment + timedelta(seconds=job_backoff.BACKOFF_TIMEOUT_SECONDS)
+    due = moment + timedelta(seconds=job_state.BACKOFF_TIMEOUT_SECONDS)
     next_lease = job_claimer.claim(owner_id, job_id, lease_owner=lease_owner, now=due)
     assert next_lease is not None, "用例前提：交接之后这一行应当能被重新领走"
     return next_lease
@@ -498,7 +498,9 @@ def test_a_model_call_raises_lease_lost_before_it_starts(alice):
     assert llm.calls == [], "失去执行权之后不该再发出模型调用"
 
 
-def test_job_stops_and_writes_nothing_when_the_lease_is_lost_mid_run(client, alice, caplog):
+def test_job_stops_and_writes_nothing_when_the_lease_is_lost_mid_run(
+    client, alice, caplog, monkeypatch
+):
     """主接缝：任务跑到一半被接手 → 下一次模型调用前续租失败 → 立刻停，什么都不写。
 
     三件事一起成立才算「立刻停止、不再写任何结果」：
@@ -507,49 +509,50 @@ def test_job_stops_and_writes_nothing_when_the_lease_is_lost_mid_run(client, ali
        （那是交接时真实发生的结论，不是这一支晚到的写入）；
     3. 留一条 `job.lease_lost`，说明「是我失去资格了，不是上游出错」。
     """
+    from backend.services import job_stream
+
+    monkeypatch.setattr(job_stream, "POLL_SECONDS", 0.02)
     llm = ScriptedLLM(["第一段", "第二段"])
     taken: dict[str, int] = {}
 
-    async def stream(kind, request):
-        # 第一次模型调用：动作点续租成功，正常产出
-        async for text in astream_text(llm, []):
-            yield StreamEvent(type="chunk", content=text, data={})
-        # 第二次模型调用：此时执行权已被另一个执行者接手（见 on_event）
-        async for text in astream_text(llm, []):
-            yield StreamEvent(type="chunk", content=text, data={})
-        yield StreamEvent(type="done", content="", data={"reply": "# 正文"})
-
-    def on_event(event: StreamEvent) -> None:
-        if event.type != "chunk" or "taken" in taken:
-            return
-        # 另一个执行者接手：等价于恢复器在租约过期后回排队、再由下一个执行者领走。
-        # 「现在」推到这一轮租约到期之后，一行就到手了（不需要等真的过 120 秒）。
-        taken["taken"] = 1
-        row = job_get(alice, taken["job_id"])
-        assert job_state.transition(
-            job_state.JobEvent.REQUEUE,
-            job_state.job_scope(alice, taken["job_id"]),
-            error_code=job_state.CODE_LEASE_EXPIRED,
-            error_message="执行者进程已消失，租约到期未续",
-            lease_fence=job_state.LeaseFence(
-                token=row["lease_token"], expire_at=row["lease_expire_at"]
-            ),
-            now_text=(utc_now() + timedelta(minutes=10)).isoformat(),
-        ).applied
-        assert job_claimer.claim(
-            alice,
-            taken["job_id"],
-            lease_owner="proc-b",
-            now=utc_now() + timedelta(minutes=10, seconds=job_backoff.BACKOFF_TIMEOUT_SECONDS),
-        ) is not None
-
     async def scenario():
+        lease_stolen = asyncio.Event()
         produced = asyncio.Event()
 
         async def source(kind, request):
-            async for event in stream(kind, request):
-                yield event
+            # 第一次模型调用：动作点续租成功，正常产出；停在门闩上等新执行者接手
+            async for text in astream_text(llm, []):
+                yield StreamEvent(type="chunk", content=text, data={})
+            await asyncio.wait_for(lease_stolen.wait(), timeout=5.0)
+            # 第二次模型调用：此时执行权已被另一个执行者接手（见 on_event）
+            async for text in astream_text(llm, []):
+                yield StreamEvent(type="chunk", content=text, data={})
+            yield StreamEvent(type="done", content="", data={"reply": "# 正文"})
             produced.set()
+
+        def on_event(event: StreamEvent) -> None:
+            if event.type != "chunk" or "taken" in taken:
+                return
+            taken["taken"] = 1
+            row = job_get(alice, taken["job_id"])
+            assert job_state.transition(
+                job_state.JobEvent.REQUEUE,
+                job_state.job_scope(alice, taken["job_id"]),
+                error_code=job_state.CODE_LEASE_EXPIRED,
+                error_message="执行者进程已消失，租约到期未续",
+                lease_fence=job_state.LeaseFence(
+                    token=row["lease_token"], expire_at=row["lease_expire_at"]
+                ),
+                now_text=(utc_now() + timedelta(minutes=10)).isoformat(),
+            ).applied
+            assert job_claimer.claim(
+                alice,
+                taken["job_id"],
+                lease_owner="proc-b",
+                now=utc_now()
+                + timedelta(minutes=10, seconds=job_state.BACKOFF_TIMEOUT_SECONDS),
+            ) is not None
+            lease_stolen.set()
 
         def remember(job_id: int) -> None:
             taken["job_id"] = job_id

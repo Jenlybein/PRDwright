@@ -45,8 +45,8 @@ from backend.services import (
     llm_factory,
     solution_service,
 )
-from backend.services.job_bus import job_bus
-from backend.services.job_snapshot import parse_usage
+from backend.services.job_stream import job_bus
+from backend.services.job_stream import parse_usage
 from backend.services.job_ticket import start_registered_job
 from fakes import ScriptedLLM
 from ticket_support import (
@@ -291,12 +291,37 @@ def test_stream_starts_with_snapshot_and_parts_reassemble_into_reply(client, ali
 
 def test_reconnect_after_unsubscribe_completes_remaining(client, alice, monkeypatch):
     """中途退订后重连：先收快照（含已产出正文），再续上 live 直到 done。"""
-    _fake_service(monkeypatch, ScriptedLLM(["章节正文"]))
+    from langchain_core.messages import AIMessageChunk
+
+    from backend.services import job_stream
+
+    monkeypatch.setattr(job_stream, "POLL_SECONDS", 0.02)
     # 方案必须真实存在：收尾要确认「方案还在」，否则任务会被判成取消态
     # （那样本用例就会在不知情的情况下走「方案已消失」那条分支）
     solution_id = _create_solution(client)
 
     async def scenario() -> tuple[list, list]:
+        subscribed = asyncio.Event()
+        resumed = asyncio.Event()
+
+        class _GatedDocLLM(ScriptedLLM):
+            def __init__(self) -> None:
+                super().__init__()
+                self._call_no = 0
+
+            async def astream(self, messages):  # noqa: ANN001
+                self.calls.append(list(messages))
+                self._call_no += 1
+                if self._call_no == 1:
+                    await asyncio.wait_for(subscribed.wait(), timeout=5.0)
+                    yield AIMessageChunk(content="章节正文")
+                else:
+                    # 停在审核阶段开始前，确保 first 收到正文 chunk 断线、second 重连后再收尾
+                    await asyncio.wait_for(resumed.wait(), timeout=5.0)
+                    yield AIMessageChunk(content='{"verdict": "pass", "issues": []}')
+
+        _fake_service(monkeypatch, _GatedDocLLM())
+
         registered = build_and_register(
             owner_id=alice,
             solution_id=solution_id,
@@ -308,12 +333,18 @@ def test_reconnect_after_unsubscribe_completes_remaining(client, alice, monkeypa
         first: list = []
         async for event in job_service.open_stream(alice, registered.job_id):
             first.append(event)
-            # 整篇路径没有按章 `part`：拿到第一片正文增量就断线（任务必然还没跑完）
+            if event.type == "snapshot":
+                subscribed.set()
+            # 拿到第一片正文增量就断线（门闩仍卡住，任务必然还没跑完）
             if any(item.type == "chunk" for item in first):
                 break
 
-        # 断线重连：同一协程内立即重订阅，任务尚未跑完，仍能续流
-        second = [event async for event in job_service.open_stream(alice, registered.job_id)]
+        # 断线重连：拿到 snapshot 后放行后续正文，续流直到 done
+        second: list = []
+        async for event in job_service.open_stream(alice, registered.job_id):
+            second.append(event)
+            if event.type == "snapshot":
+                resumed.set()
         return first, second
 
     first, second = _run(scenario())

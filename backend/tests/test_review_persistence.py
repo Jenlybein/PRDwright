@@ -28,7 +28,7 @@ from backend.services import (
     job_runtime,
     llm_factory,
 )
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 # 审核 / 改写人设提示词里的特征词：用它区分三类模型调用（与 `test_document_review.py` 同口径）
 _REVIEW_MARKER = "技术文档评审员"

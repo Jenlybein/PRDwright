@@ -32,7 +32,7 @@ from backend.core.engine import session_scope
 from backend.core.errors import ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.services import document_service, document_store, job_runtime, llm_factory
-from backend.services.job_bus import job_bus
+from backend.services.job_stream import job_bus
 
 # 审核的假模型只按「这次有没有拿到某个事实」作答，不认提示词里的任何原文：
 # 认提示词内文（人设词、章节小标题）会把用例焊死在提示词措辞上——改一句文案就红，

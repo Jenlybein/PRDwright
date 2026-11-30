@@ -480,7 +480,6 @@ def delete_user(actor: User, user_id: int) -> None:
         users.delete(target_id)
         cleared = LoginFailureRepository(session).clear(username.strip().lower())
 
-    job_state.settle_after_commit(cancelled, job_state.owner_scope(user_id))
     _audit(
         actor,
         "user.delete",
@@ -752,38 +751,11 @@ def list_jobs(
     return {"items": items, "total": total}
 
 
-def _force_cancel(owner_id: int, job_id: int, message: str) -> bool:
-    """管理员的取消：先走「标记在途协程 + 置取消中」那条链路，再补一步确认取消。
-
-    为什么还要第二步（票 #84）：取消对用户是**两段**的（请求 → 执行者在下一个动作点
-    确认），但管理员清理是最终裁决——不该停在一个等人确认的中间态。这里不传凭证，
-    直接把这一行落成 `cancelled`；在途协程醒来后那次确认会改到 0 行并被丢弃。
-    """
-    changed = job_service.cancel_job(owner_id, job_id, message=message)
-    if not changed:
-        return False
-    with session_scope() as session:
-        job_state.transition(
-            job_state.JobEvent.CONFIRM_CANCEL,
-            job_state.job_scope(owner_id, job_id),
-            error_message=message,
-            session=session,
-        )
-    return True
-
-
 def cancel_job_as_admin(actor: User, job_id: int) -> bool:
     """管理员手动取消一次任务，返回是否确实取消了仍在运行的那一次。
 
-    三种结果要分清：
-
-    - **任务不存在** → 404。静默成功会让管理员以为「已经掐掉了」；
-    - **任务已结束** → 返回 False（「你点的时候它刚好说完」不是失败）；
-    - **真正取消** → 走 `_force_cancel`：标记内存运行时（在途协程下一个 await 点跳出）
-      并把库行落成 `cancelled`（不是停在「取消中」，管理员在这里就是最终裁决）。
-
-    ⚠️ 取消是**协作式**的，不是强杀：卡在纯同步阻塞调用上的任务不会立刻退出。
-    但库里已是终态，重启后不会再显示「生成中」——卡死最多是临时的。
+    经 `job_service.cancel_job(..., force=True)` 同事务一步落 `cancelled` 并清租约，
+    同步置内存取消意图（票 #108：彻底替代外层 `_force_cancel` 穿透）。
     """
     with session_scope() as session:
         admin_job = GenerationJobRepository(session).get_for_admin(job_id)
@@ -791,9 +763,9 @@ def cancel_job_as_admin(actor: User, job_id: int) -> bool:
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, "该任务不存在", status_code=404)
 
     owner_id = int(admin_job.job.owner_id)
-    # 与用户点「停止」共用「标记在途协程 + 置取消中」那条链路；再补一步**确认取消**，
-    # 只换掉原因文案，让运维在任务详情里能区分「用户放弃」与「管理员清理」。
-    changed = _force_cancel(owner_id, job_id, "管理员手动停止了任务")
+    changed = job_service.cancel_job(
+        owner_id, job_id, message="管理员手动停止了任务", force=True
+    )
     if changed:
         _audit(
             actor,
@@ -816,7 +788,12 @@ def cancel_stuck_jobs(actor: User) -> int:
 
     cancelled = 0
     for item in stuck:
-        if _force_cancel(int(item.job.owner_id), int(item.job.id or 0), "管理员清理卡死任务"):
+        if job_service.cancel_job(
+            int(item.job.owner_id),
+            int(item.job.id or 0),
+            message="管理员清理卡死任务",
+            force=True,
+        ):
             cancelled += 1
 
     if cancelled:
