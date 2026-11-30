@@ -344,15 +344,20 @@ def outline_events(
     )
 
 
+def _spec_for(doc_kind: str):  # noqa: ANN202
+    """安全查文档规格登记表；未知种类返回 `None` 供大纲降级。"""
+    return PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
+
+
 def _default_structure(doc_kind: str) -> tuple[str, ...]:
     """取该产物的默认骨架；未知产物类型返回空（调用方随之降级）。"""
-    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
+    spec = _spec_for(doc_kind)
     return spec.outline_structure if spec is not None else ()
 
 
 def _source_note(doc_kind: str, *, has_secondary: bool) -> str:
     """来源说明：从 `PRODUCT_SPECS` 登记表统一读取，不再散写 `if doc_kind == ...`。"""
-    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
+    spec = _spec_for(doc_kind)
     if spec is None:
         return "需求输入 + 技能包模板章节"
     if not has_secondary and spec.outline_source_note_without_secondary:
@@ -378,9 +383,10 @@ def _assign_anchors(
     「这一节要么补上游材料、要么就空着」，而不是替他编一段。
     """
     sections = tuple(skeleton)
-    hints = _hints_for(doc_kind, sections)
-    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
+    spec = _spec_for(doc_kind)
+    uses_req = bool(spec.uses_requirement_fields) if spec is not None else False
     interface_section = (spec.outline_interface_section or "") if spec is not None else ""
+    hints = _hints_for(sections, uses_requirement_fields=uses_req)
 
     assigned: dict[str, list[str]] = {section: [] for section in sections}
     pairs = _candidate_pairs(upstream) + _candidate_pairs(secondary)
@@ -403,7 +409,14 @@ def _assign_anchors(
     for candidate, context in pairs:
         if interface_section and _INTERFACE_LINE_RE.search(candidate):
             continue  # 第一趟已经处理过
-        winner = _classify(doc_kind, sections, hints, candidate, context, interface_section)
+        winner = _classify(
+            sections,
+            hints,
+            candidate,
+            context,
+            interface_section,
+            uses_requirement_fields=uses_req,
+        )
         place(candidate, winner)
 
     entries: list[OutlineEntry] = []
@@ -423,20 +436,20 @@ def _assign_anchors(
 
 
 def _classify(
-    doc_kind: str,
     sections: tuple[str, ...],
     hints: dict[str, tuple[str, ...]],
     candidate: str,
     context: str,
     interface_section: str,
+    *,
+    uses_requirement_fields: bool,
 ) -> str:
     """判定一行上游内容属于哪一节；判不出来返回空串（该行不入大纲）。"""
     if interface_section and interface_section in sections and _INTERFACE_LINE_RE.search(candidate):
         return interface_section
 
     # 结构化摘要：是否支持字段直映由 `ProductSpec.uses_requirement_fields` 声明
-    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
-    if spec is not None and spec.uses_requirement_fields and context:
+    if uses_requirement_fields and context:
         for key in context.split():
             mapped = _FIELD_SECTION_HINTS.get(key)
             if mapped:
@@ -454,21 +467,21 @@ def _classify(
     best = max(scores.values(), default=0)
     if best <= 0:
         return ""
-    # 命中数相同时取骨架靠前的那一节（不能用 dict 的插入顺序去赌）
+    # 命中数相同时取骨架里靠前的那一节（不能用 dict 的插入顺序去赌）
     return next(section for section in sections if scores[section] == best)
 
 
-def _hints_for(doc_kind: str, sections: Iterable[str]) -> dict[str, tuple[str, ...]]:
+def _hints_for(
+    sections: Iterable[str], *, uses_requirement_fields: bool
+) -> dict[str, tuple[str, ...]]:
     """取每节的关键词。
 
     PRD 的章节名来自技能包模板（`1. 产品概述` 这类），先归一去序号再查表；
     表里没有的章节退回「章节名本身的关键词」——模板新增章节时不会静默失配。
     """
-    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
-    uses_req = bool(spec.uses_requirement_fields) if spec is not None else False
     hints: dict[str, tuple[str, ...]] = {}
     for section in sections:
-        if uses_req:
+        if uses_requirement_fields:
             key = normalize_heading(section)
             hints[section] = _PRD_SECTION_HINTS.get(key) or tuple(
                 word for word in (key,) if word

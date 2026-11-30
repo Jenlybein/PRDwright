@@ -337,10 +337,18 @@ def deployment_prefix(
             skill_parts.append(f"### {title}（`{key}`）\n\n{body}")
         if skill_parts:
             blocks.append("## 技能包规范与参考资料\n\n" + "\n\n".join(skill_parts))
+        else:
+            fallback = (
+                spec.missing_rules_fallback
+                or f"（{spec.label}技能包未加载，请遵循通用工程规范与任务指令）"
+            )
+            blocks.append(f"## 技能包规范与参考资料\n\n{fallback}")
     else:
-        blocks.append(
-            f"## 技能包规范与参考资料\n\n（{spec.label}技能包未加载，请遵循通用工程规范与任务指令）"
+        fallback = (
+            spec.missing_rules_fallback
+            or f"（{spec.label}技能包未加载，请遵循通用工程规范与任务指令）"
         )
+        blocks.append(f"## 技能包规范与参考资料\n\n{fallback}")
     return "\n\n".join(blocks)
 
 

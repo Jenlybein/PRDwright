@@ -41,6 +41,7 @@ from backend.services.doc_skeleton import (
 from backend.services.document_products import (
     SolutionContext,
     build_shared_prefix_messages,
+    load_product_skills,
 )
 from backend.services.llm_factory import StreamingChatModel
 from backend.services.llm_utils import extract_json_object
@@ -224,6 +225,48 @@ class ProductContext:
     skill_artifacts: Mapping[str, str] | None = None
 
 
+def _resolve_tail_rules_and_artifacts(
+    *,
+    shared_prefix: bool,
+    doc_kind: str,
+    writing_rules: str,
+    skill_artifacts: Mapping[str, str] | None,
+) -> tuple[str, Mapping[str, str] | None]:
+    """统一计算尾消息里的产出规范说明，并与部署级前缀的技能包加载实况保持一致。
+
+    技能包已加载且走共享前缀时只放简洁引用（避免重复注入数万字符削弱 KV 缓存）；
+    技能包缺失时如实给出降级说明（含 `ProductSpec.missing_rules_fallback`），
+    避免 `messages[0]` 写「未加载」而 `messages[2]` 却宣称「已完整注入」。
+    """
+    if not shared_prefix:
+        return (writing_rules or "（未提供产出规范，按通用规范核对）"), skill_artifacts
+    loaded = skill_artifacts if skill_artifacts is not None else load_product_skills(doc_kind)
+    has_rules = bool(loaded and any((v or "").strip() for v in loaded.values()))
+    if has_rules:
+        return "（产出规范已完整注入上方部署级前缀，请严格对齐。）", loaded
+    return (writing_rules or "（技能包未加载，请按通用规范核对。）"), loaded
+
+
+def _assemble_messages(
+    *,
+    system_prompt: str,
+    user_body: str,
+    shared_prefix: bool,
+    doc_kind: str,
+    solution_context: SolutionContext | None,
+    loaded_artifacts: Mapping[str, str] | None,
+) -> list[BaseMessage]:
+    """按是否启用全管线共享前缀，组装三段式或两段式消息。"""
+    if shared_prefix and solution_context is not None:
+        return build_shared_prefix_messages(
+            doc_kind,
+            solution_context,
+            task_prompt=f"{system_prompt}\n\n{user_body}",
+            artifacts=loaded_artifacts,
+        )
+    return _build_messages(system_prompt, user_body)
+
+
 def review_messages(
     *,
     document: str,
@@ -245,12 +288,11 @@ def review_messages(
     if not text:
         return None
     shared_prefix = solution_context is not None and bool(doc_kind)
-    # 走全管线共享前缀时，产出规范与完整上游事实已分别在 `messages[0]` / `messages[1]`，
-    # 尾段仅放简洁引用说明，避免重复塞入数万字符削弱 KV 缓存并提前撞上预算上限。
-    rules_in_tail = (
-        "（产出规范已完整注入上方部署级前缀，请严格对齐核对。）"
-        if shared_prefix
-        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    rules_in_tail, loaded = _resolve_tail_rules_and_artifacts(
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        writing_rules=writing_rules,
+        skill_artifacts=skill_artifacts,
     )
     upstream_in_tail = (
         "（需求输入、全部澄清记录与上游全文已完整注入上方方案级上下文，请逐条比对。）"
@@ -266,22 +308,22 @@ def review_messages(
         product_rules=render_product_rules(doc_kind),
         pending_section=pending_section,
     )
-    if shared_prefix and solution_context is not None:
-        task_prompt = f"{DOC_REVIEW_SYSTEM_PROMPT}\n\n{user_body}"
-        return build_shared_prefix_messages(
-            doc_kind,
-            solution_context,
-            task_prompt=task_prompt,
-            artifacts=skill_artifacts,
-        )
-    return _build_messages(DOC_REVIEW_SYSTEM_PROMPT, user_body)
+    return _assemble_messages(
+        system_prompt=DOC_REVIEW_SYSTEM_PROMPT,
+        user_body=user_body,
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        solution_context=solution_context,
+        loaded_artifacts=loaded,
+    )
 
 
 def parse_review_text(raw: str, *, allow_missing_pending: bool = False) -> DocumentReviewResult:
     """把模型吐出的审核文本解析成判定。
 
-    **永不抛异常**：JSON 解析不出来时按「通过」处理，与 PRD 的 `_safe_review` 同口径
-    ——宁可漏审，也不要因为审核这一步把已经生成好的正文丢掉。
+    **永不抛异常**：JSON 解析不出来时按「通过」处理（保留给直接调用解析器的纯单测；
+    生产流式审核入口 `stream_review_and_rewrite` / `stream_review_only` 均在调用本函数前
+    检查 `extract_json_object`，非法/截断 JSON 按 C-R1 判未审成、不写假通过）。
 
     Args:
         raw: 模型输出的原始文本。
@@ -328,10 +370,11 @@ def rewrite_whole_document_messages(
 ) -> list[BaseMessage]:
     """组装「按审核问题重写全文」的消息。"""
     shared_prefix = solution_context is not None and bool(doc_kind)
-    rules_in_tail = (
-        "（产出规范已完整注入上方部署级前缀，请严格对齐。）"
-        if shared_prefix
-        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    rules_in_tail, loaded = _resolve_tail_rules_and_artifacts(
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        writing_rules=writing_rules,
+        skill_artifacts=skill_artifacts,
     )
     body = DOC_REWRITE_PROMPT.format(
         issues=review.issues_text(),
@@ -339,14 +382,14 @@ def rewrite_whole_document_messages(
         writing_rules=rules_in_tail,
         document=document,
     )
-    if shared_prefix and solution_context is not None:
-        return build_shared_prefix_messages(
-            doc_kind,
-            solution_context,
-            task_prompt=f"{_REWRITE_SYSTEM_PROMPT}\n\n{body}",
-            artifacts=skill_artifacts,
-        )
-    return _build_messages(_REWRITE_SYSTEM_PROMPT, body)
+    return _assemble_messages(
+        system_prompt=_REWRITE_SYSTEM_PROMPT,
+        user_body=body,
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        solution_context=solution_context,
+        loaded_artifacts=loaded,
+    )
 
 
 def section_rewrite_messages(
@@ -361,10 +404,11 @@ def section_rewrite_messages(
 ) -> list[BaseMessage]:
     """组装「只重写某一节」的消息。"""
     shared_prefix = solution_context is not None and bool(doc_kind)
-    rules_in_tail = (
-        "（产出规范已完整注入上方部署级前缀，请严格对齐。）"
-        if shared_prefix
-        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    rules_in_tail, loaded = _resolve_tail_rules_and_artifacts(
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        writing_rules=writing_rules,
+        skill_artifacts=skill_artifacts,
     )
     body = DOC_SECTION_REWRITE_PROMPT.format(
         issues=review.issues_text(),
@@ -374,14 +418,14 @@ def section_rewrite_messages(
         writing_rules=rules_in_tail,
         pending_spec=render_spec(),
     )
-    if shared_prefix and solution_context is not None:
-        return build_shared_prefix_messages(
-            doc_kind,
-            solution_context,
-            task_prompt=f"{_REWRITE_SYSTEM_PROMPT}\n\n{body}",
-            artifacts=skill_artifacts,
-        )
-    return _build_messages(_REWRITE_SYSTEM_PROMPT, body)
+    return _assemble_messages(
+        system_prompt=_REWRITE_SYSTEM_PROMPT,
+        user_body=body,
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        solution_context=solution_context,
+        loaded_artifacts=loaded,
+    )
 
 
 def fix_messages(
@@ -397,10 +441,11 @@ def fix_messages(
 ) -> list[BaseMessage]:
     """组装「按审核结论修复全文」的消息（`review_fix` 任务的重写那一步）。"""
     shared_prefix = solution_context is not None and bool(doc_kind)
-    rules_in_tail = (
-        "（产出规范已完整注入上方部署级前缀，请严格对齐。）"
-        if shared_prefix
-        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    rules_in_tail, loaded = _resolve_tail_rules_and_artifacts(
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        writing_rules=writing_rules,
+        skill_artifacts=skill_artifacts,
     )
     upstream_in_tail = (
         "（需求输入、全部澄清记录与上游全文已完整注入上方方案级上下文，请严格对齐修复。）"
@@ -416,14 +461,14 @@ def fix_messages(
         pending_spec=render_spec(),
         pending_list=render_pending_list(pending_items),
     )
-    if shared_prefix and solution_context is not None:
-        return build_shared_prefix_messages(
-            doc_kind,
-            solution_context,
-            task_prompt=f"{_REWRITE_SYSTEM_PROMPT}\n\n{body}",
-            artifacts=skill_artifacts,
-        )
-    return _build_messages(_REWRITE_SYSTEM_PROMPT, body)
+    return _assemble_messages(
+        system_prompt=_REWRITE_SYSTEM_PROMPT,
+        user_body=body,
+        shared_prefix=shared_prefix,
+        doc_kind=doc_kind,
+        solution_context=solution_context,
+        loaded_artifacts=loaded,
+    )
 
 
 def conclusion_to_review(
@@ -920,7 +965,7 @@ async def stream_review_and_rewrite(
     Args:
         llm: 流式模型（撰写用的大窗口实例）。
         context: 这份产物的上下文（产出规范 / 事件身份 / 展示名，见 `ProductContext`）。
-            `context.upstream` 是上游材料（**调用方应先骨架化**）。
+            `context.solution_context` 承载全管线共享方案级上游全文（ADR 0005，不再骨架化）。
         document: 待审的完整正文（已剥离标记块的干净正文）。
         outcome: **输出参数**。生成器没有返回值，最终正文与清单回填到这里；
             调用方在消费完事件流后读取。审核通过且无须改写时它保持调用方给的原值。
@@ -928,8 +973,8 @@ async def stream_review_and_rewrite(
             的输出上限；不传则退回 `llm`（测试注入的假模型正是走这条路）。
         section_titles: 本文档的章节标题清单，作为审核 `where` 的取值域。
 
-    审核失败按「通过」处理、改写失败保留初稿——这两步是锦上添花，不能因为它们挂掉
-    就把已经生成好的正文丢掉（与 `review_whole_document` 同口径）。
+    审核失败（调用异常或返回非合法/截断 JSON）均不写结论（`review=None, attempted=True`，
+    遵守 C-R1，界面标「审核失败」）、改写失败保留初稿——正文不受影响，任务仍可成功落库。
     """
     settings = get_runtime_config().settings
     auditor = review_llm or llm
@@ -961,16 +1006,27 @@ async def stream_review_and_rewrite(
         async for delta in astream_text(auditor, messages):
             raw_chunks.append(delta)
             yield stage_chunk_event("reviewing", delta, doc_type)
-    except Exception:  # noqa: BLE001 - 审核失败按通过处理
+    except Exception:  # noqa: BLE001 - 审核调用异常按未审成降级（C-R1：不写结论，保正文）
         logger.warning(
-            "整篇文档审核失败，按通过处理",
+            "整篇文档审核失败，按未审成降级（不写结论，保留正文）",
             exc_info=True,
             extra={"event": "doc.review_degraded"},
         )
         yield review_event(context.doc_kind, None)
         return
 
-    review = parse_review_text("".join(raw_chunks))
+    raw = "".join(raw_chunks)
+    if extract_json_object(raw) is None:
+        # 遵守 C-R1：JSON 被截断或格式非法属于「未审成」，绝不落一条假「通过」结论，
+        # 保留已生成的正文并写 `review_failed_at`（界面标「审核失败」）。
+        logger.warning(
+            "整篇文档审核返回的不是合法 JSON，按未审成降级（不写结论，保留正文）",
+            extra={"event": "doc.review_invalid_json"},
+        )
+        yield review_event(context.doc_kind, None)
+        return
+
+    review = parse_review_text(raw)
     # 门槛：审核结论照给（含 medium），但只有达到门槛才真动笔——
     # medium 里的口径几乎必然命中，按它改写会把「审一次 → 改一次」变成常态
     if not review.triggers_rewrite(settings.review_rewrite_min_severity):
@@ -1049,10 +1105,9 @@ async def stream_review_only(
 
     Args:
         llm: 审核用的**小输出窗口**实例（只吐 JSON 批注）。
-        context: 这份产物的上下文。`context.upstream` 是**上游材料**（调用方已骨架化：
-            审核核对的是「有没有编造 / 漏掉」，要的是事实索引而不是整篇散文），
-            `context.writing_rules` 是产出规范，`doc_kind` / `doc_type` / `label`
-            决定结论归属、事件字段与阶段文案。
+        context: 这份产物的上下文。`context.solution_context` 承载全管线共享方案级上游全文
+            （ADR 0005，不再压骨架），`context.writing_rules` 是产出规范，`doc_kind` / `doc_type` /
+            `label` 决定结论归属、事件字段与阶段文案。
         document: 待审正文（当前版本全文）。
         section_titles: 本文档的章节标题清单，作为审核 `where` 的取值域。
         pending_items: **当前版本**的待确认清单。重审是「六类全开」的那个时点，清单必须

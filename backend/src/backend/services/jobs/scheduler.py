@@ -25,9 +25,7 @@ from backend.services.jobs.ticket import (
     MESSAGE_JOB_ROW_GONE,
     MESSAGE_UNRESUMABLE_KIND,
     RESUMABLE_KINDS,
-    RegisteredJobTicket,
     dispatch_registered,
-    rebuild_ticket_for_resume,
 )
 
 logger = logging.getLogger(__name__)

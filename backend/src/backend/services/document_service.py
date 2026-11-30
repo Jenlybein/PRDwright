@@ -193,7 +193,7 @@ class DocumentService:
             history=history,
             doc_kind="prd",
         )
-        prompt = self._prd_prompt(requirements_text, conversation, sol_ctx)
+        prompt = self._prd_prompt(sol_ctx)
         doc_type, _label = _product_identity("prd")
         for outline_event in outline_events(
             "prd",
@@ -224,12 +224,7 @@ class DocumentService:
         ):
             yield event
 
-    def _prd_prompt(
-        self,
-        requirements_text: str,
-        conversation: str,
-        solution_context: SolutionContext,
-    ) -> _PrdPrompt:
+    def _prd_prompt(self, solution_context: SolutionContext) -> _PrdPrompt:
         """组装 PRD 整篇生成的三段式共享前缀消息与大纲骨架。
 
         技能包总纲（`SKILL.md`）与 `field_schema` / `prd_template` / `writing_rules`
@@ -336,6 +331,7 @@ class DocumentService:
         solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """根据 PRD 正文生成接口文档（技能总纲与团队规范已注入部署级前缀）。"""
+        spec = product_spec("api_docs")
         artifacts = load_product_skills("api_docs")
         api_specs = artifacts.get("api_specs", "") if artifacts else ""
         if not api_specs:
@@ -343,7 +339,7 @@ class DocumentService:
                 "api-docs-generator 技能包未加载，接口文档生成将退化为不注入团队规范",
                 extra={"event": "api_docs.skill_missing"},
             )
-            api_specs_note = "（团队接口规范未加载，请依据通用 REST 规范与产品 PRD 自行设计）"
+            api_specs_note = spec.missing_rules_fallback
         else:
             api_specs_note = "（团队接口规范与历史示例已完整注入部署级前缀 `api_specs`，请严格对齐执行。）"
         doc_type, _label = _product_identity("api_docs")
@@ -399,11 +395,12 @@ class DocumentService:
             api_docs_content=api_docs_content,
             doc_kind="prompts",
         )
+        has_api_docs = bool((api_docs_content or sol_ctx.api_docs_content).strip())
         task_prompt = PROMPTS_GENERATION_PROMPT.format(
             prd_content="（上游产品 PRD 全文已完整注入上方方案级上下文，请严格对齐。）",
             api_docs_content=(
                 "（上游接口文档全文已完整注入上方方案级上下文，请一并对齐。）"
-                if api_docs_content.strip()
+                if has_api_docs
                 else NO_API_DOCS_NOTE
             ),
             pending_spec=render_spec(),
@@ -558,6 +555,40 @@ class DocumentService:
     # 就地改写（优化 / 澄清落稿 / AI 自行澄清）
     # ------------------------------------------------------------------
 
+    def _in_place_messages(
+        self,
+        *,
+        doc_kind: str,
+        solution_context: SolutionContext | None,
+        render_prompt: Callable[[str], str],
+        clarify_history: list[dict[str, Any]] | None = None,
+    ) -> list[BaseMessage]:
+        """三种就地改写（优化 / 按澄清改写 / AI 自行澄清）共用的消息组装器。
+
+        已知文档种类走全管线共享前缀；技能包实际已加载时尾段只放简洁引用，
+        未加载时如实回退至 `missing_rules_fallback` 或通用说明，避免与部署级前缀矛盾。
+        """
+        if doc_kind in PRODUCT_SPECS:
+            artifacts = load_product_skills(doc_kind)
+            has_skills = bool(artifacts and any((v or "").strip() for v in artifacts.values()))
+            if has_skills:
+                skill_ctx = "（本产物的技能总纲与规范已完整注入上方部署级前缀，请严格对齐。）"
+            else:
+                spec = product_spec(doc_kind)
+                skill_ctx = (
+                    spec.missing_rules_fallback
+                    or "（本产物技能包未加载，请遵循通用工程规范与任务指令。）"
+                )
+            user_content = render_prompt(skill_ctx)
+            sol_ctx = solution_context or build_solution_context(
+                clarify_history=clarify_history, doc_kind=doc_kind
+            )
+            return build_shared_prefix_messages(
+                doc_kind, sol_ctx, task_prompt=user_content, artifacts=artifacts
+            )
+        user_content = render_prompt(format_rewrite_reference(doc_kind))
+        return self._build_messages(SYSTEM_PROMPT, user_content)
+
     async def optimize_document_stream(
         self,
         document: str,
@@ -566,22 +597,15 @@ class DocumentService:
         solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """按用户指令优化既有文档（有已知文档种类时复用全管线共享前缀，尾段不再重复注入技能长文）。"""
-        in_registry = doc_kind in PRODUCT_SPECS
-        skill_ctx = (
-            "（本产物的技能总纲与规范已完整注入上方部署级前缀，请严格对齐。）"
-            if in_registry
-            else format_rewrite_reference(doc_kind)
+        messages = self._in_place_messages(
+            doc_kind=doc_kind,
+            solution_context=solution_context,
+            render_prompt=lambda skill_ctx: OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE.format(
+                instruction=instruction,
+                document=document,
+                skill_context=skill_ctx,
+            ),
         )
-        user_content = OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE.format(
-            instruction=instruction,
-            document=document,
-            skill_context=skill_ctx,
-        )
-        if in_registry:
-            sol_ctx = solution_context or build_solution_context(doc_kind=doc_kind)
-            messages = build_shared_prefix_messages(doc_kind, sol_ctx, task_prompt=user_content)
-        else:
-            messages = self._build_messages(SYSTEM_PROMPT, user_content)
         async for event in iter_reply_events(
             self.llm,
             messages,
@@ -598,25 +622,17 @@ class DocumentService:
         solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """按本轮澄清对话改写文档（复用全管线共享前缀，尾段不再重复注入技能长文）。"""
-        in_registry = doc_kind in PRODUCT_SPECS
-        skill_ctx = (
-            "（本产物的技能总纲与规范已完整注入上方部署级前缀，请严格对齐。）"
-            if in_registry
-            else format_rewrite_reference(doc_kind)
+        messages = self._in_place_messages(
+            doc_kind=doc_kind,
+            solution_context=solution_context,
+            clarify_history=history,
+            render_prompt=lambda skill_ctx: CLARIFICATION_REWRITE_PROMPT.format(
+                history=format_conversation(history),
+                document=document,
+                skill_context=skill_ctx,
+                pending_spec=render_spec(),
+            ),
         )
-        user_content = CLARIFICATION_REWRITE_PROMPT.format(
-            history=format_conversation(history),
-            document=document,
-            skill_context=skill_ctx,
-            pending_spec=render_spec(),
-        )
-        if in_registry:
-            sol_ctx = solution_context or build_solution_context(
-                clarify_history=history, doc_kind=doc_kind
-            )
-            messages = build_shared_prefix_messages(doc_kind, sol_ctx, task_prompt=user_content)
-        else:
-            messages = self._build_messages(SYSTEM_PROMPT, user_content)
         async for event in self._rewrite_stream(
             messages, status_text="正在按澄清结果改写文档…", doc_type="clarify"
         ):
@@ -630,23 +646,16 @@ class DocumentService:
         solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """让 AI 自己拍板待确认问题并改写文档（复用全管线共享前缀，尾段不再重复注入技能长文）。"""
-        in_registry = doc_kind in PRODUCT_SPECS
-        skill_ctx = (
-            "（本产物的技能总纲与规范已完整注入上方部署级前缀，请严格对齐。）"
-            if in_registry
-            else format_rewrite_reference(doc_kind)
+        messages = self._in_place_messages(
+            doc_kind=doc_kind,
+            solution_context=solution_context,
+            render_prompt=lambda skill_ctx: AUTO_CLARIFY_PROMPT.format(
+                document=document,
+                pending_items=format_pending_items(pending_items),
+                skill_context=skill_ctx,
+                pending_spec=render_spec(),
+            ),
         )
-        user_content = AUTO_CLARIFY_PROMPT.format(
-            document=document,
-            pending_items=format_pending_items(pending_items),
-            skill_context=skill_ctx,
-            pending_spec=render_spec(),
-        )
-        if in_registry:
-            sol_ctx = solution_context or build_solution_context(doc_kind=doc_kind)
-            messages = build_shared_prefix_messages(doc_kind, sol_ctx, task_prompt=user_content)
-        else:
-            messages = self._build_messages(SYSTEM_PROMPT, user_content)
         async for event in self._rewrite_stream(
             messages, status_text="正在逐条拍板待确认问题…", doc_type="auto_clarify"
         ):
