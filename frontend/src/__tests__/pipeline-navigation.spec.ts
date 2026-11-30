@@ -1,13 +1,16 @@
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
+
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
 
 import { useDocumentPipeline } from '@/composables/useDocumentPipeline'
-import * as api from '@/services/api'
-import * as documentApi from '@/services/documentService'
-import * as solutionApi from '@/services/solutionService'
 import { useDocumentsStore } from '@/stores/documents'
 import { useSolutionsStore } from '@/stores/solutions'
+import { useRunsStore } from '@/stores/runs'
 import { useWorkflowStore } from '@/stores/workflow'
 import type { SolutionSummary } from '@/types'
 import { toState } from './support/solutionState'
@@ -24,46 +27,6 @@ import { toState } from './support/solutionState'
  *
  * 这些规则错了都不会报错：要么静默丢一次点击，要么把内容写进别人正在看的页面。
  */
-
-vi.mock('@/services/api', () => ({
-  createJob: vi.fn(),
-  readJobStream: vi.fn(),
-  syncSummaryFromConversation: vi.fn(),
-  continueConversationStream: vi.fn(),
-  startConversationStream: vi.fn(),
-}))
-
-vi.mock('@/services/solutionService', () => ({
-  SolutionNotFoundError: class SolutionNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'SolutionNotFoundError'
-    }
-  },
-  fetchSolutions: vi.fn(async () => []),
-  fetchSolution: vi.fn(),
-  createSolution: vi.fn(),
-  updateSolution: vi.fn(),
-  deleteSolution: vi.fn(),
-}))
-
-vi.mock('@/services/documentService', () => ({
-  DocumentsNotFoundError: class DocumentsNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'DocumentsNotFoundError'
-    }
-  },
-  DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
-    constructor(message = '正文已被更新，请刷新后重试') {
-      super(message)
-      this.name = 'DocumentVersionConflictError'
-    }
-  },
-  fetchDocuments: vi.fn(async () => []),
-  saveDocument: vi.fn(async () => undefined),
-  fetchDeliveryZip: vi.fn(),
-}))
 
 /** 造一份方案摘要 */
 function summary(id: number): SolutionSummary {
@@ -93,6 +56,9 @@ let documents: ReturnType<typeof useDocumentsStore>
 let notices: string[]
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   setActivePinia(createPinia())
   vi.clearAllMocks()
   notices = []
@@ -100,10 +66,10 @@ beforeEach(() => {
   solutions = useSolutionsStore()
   documents = useDocumentsStore()
 
-  vi.mocked(api.createJob).mockResolvedValue({ jobId: 12, status: 'running' })
-  vi.mocked(api.readJobStream).mockResolvedValue({ conversationId: '', reply: '', asks: [] })
-  vi.mocked(solutionApi.createSolution).mockResolvedValue(summary(1))
-  vi.mocked(solutionApi.updateSolution).mockImplementation(async (id, payload) => ({
+  fake.jobs.create.mockResolvedValue({ jobId: 12, status: 'running' })
+  fake.jobs.readStream.mockResolvedValue({ conversationId: '', reply: '', asks: [] })
+  fake.solutions.create.mockResolvedValue(summary(1))
+  fake.solutions.update.mockImplementation(async (id, payload) => ({
     ...summary(id),
     title: payload.title,
     stage: payload.stage,
@@ -126,7 +92,7 @@ describe('收尾落点：不抢方向盘（D1）', () => {
     documents.contents['api-docs'] = '# 接口文档'
 
     let release!: () => void
-    vi.mocked(api.readJobStream).mockImplementation(async () => {
+    fake.jobs.readStream.mockImplementation(async () => {
       await new Promise<void>((resolve) => {
         release = resolve
       })
@@ -136,7 +102,7 @@ describe('收尾落点：不抢方向盘（D1）', () => {
     const pipeline = useDocumentPipeline({ onNotice: (text) => notices.push(text) })
     const optimizing = pipeline.onAiOptimize({ content: '# 接口文档', instruction: '更简洁' })
     await flushPromises()
-    expect(workflow.hasActiveRun).toBe(true)
+    expect(useRunsStore().hasRunning).toBe(true)
 
     // 「前往澄清」→ 对话页。从前这里被 busy 静默吞掉：点了没反应
     const material = pipeline.startDocumentClarification('api-docs')
@@ -159,7 +125,7 @@ describe('收尾落点：不抢方向盘（D1）', () => {
     documents.contents.prd = '# 已有 PRD'
 
     let release!: () => void
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onChunk?.({ text: '# 接口文档\n' })
       await new Promise<void>((resolve) => {
         release = resolve
@@ -191,7 +157,7 @@ describe('收尾落点：不抢方向盘（D1）', () => {
   it('停留在生成页时照旧进入审阅页（这不是「抢方向盘」，正是他在等的）', async () => {
     await reachReview('review-prd')
     documents.contents.prd = '# 已有 PRD'
-    vi.mocked(api.readJobStream).mockResolvedValue({
+    fake.jobs.readStream.mockResolvedValue({
       conversationId: '',
       reply: '# 接口文档\n\n## 一、概述',
       asks: [],
@@ -212,7 +178,7 @@ describe('重入守卫（闸门拆掉后必须显式补上）', () => {
     documents.contents.prd = '# 已有 PRD'
 
     let release!: () => void
-    vi.mocked(api.readJobStream).mockImplementation(async () => {
+    fake.jobs.readStream.mockImplementation(async () => {
       await new Promise<void>((resolve) => {
         release = resolve
       })
@@ -222,20 +188,20 @@ describe('重入守卫（闸门拆掉后必须显式补上）', () => {
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
     const first = pipeline.handleGenerateApiDocs()
     await flushPromises()
-    expect(api.createJob).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.create).toHaveBeenCalledTimes(1)
 
     // 第二次点：直接返回，不创建任务
     await pipeline.handleGenerateApiDocs()
-    expect(api.createJob).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.create).toHaveBeenCalledTimes(1)
 
     release()
     await first
     await flushPromises()
 
     // 收尾之后又能正常发起
-    vi.mocked(api.readJobStream).mockResolvedValue({ conversationId: '', reply: '', asks: [] })
+    fake.jobs.readStream.mockResolvedValue({ conversationId: '', reply: '', asks: [] })
     await pipeline.handleGenerateApiDocs()
-    expect(api.createJob).toHaveBeenCalledTimes(2)
+    expect(fake.jobs.create).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -245,7 +211,7 @@ describe('跳转不清预览', () => {
     documents.contents.prd = '# 已有 PRD'
 
     let release!: () => void
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onChunk?.({ text: '# 接口文档\n' })
       await new Promise<void>((resolve) => {
         release = resolve
@@ -298,10 +264,10 @@ describe('失败收尾的落点（部分完成，票 #85）', () => {
     documents.contents.prd = '# 已有 PRD'
     // 后端失败收尾已经把半截正文升格成版本：读文档时能看到它
     documents.attach(1)
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       partialRecord('api-docs', '# 半截接口文档'),
     ])
-    vi.mocked(api.readJobStream).mockRejectedValue(new Error('生成失败：上游连接中断'))
+    fake.jobs.readStream.mockRejectedValue(new Error('生成失败：上游连接中断'))
 
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
     await pipeline.handleGenerateApiDocs()
@@ -319,8 +285,8 @@ describe('失败收尾的落点（部分完成，票 #85）', () => {
     await reachReview('review-prd')
     documents.contents.prd = '# 已有 PRD'
     documents.attach(1)
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([])
-    vi.mocked(api.readJobStream).mockRejectedValue(new Error('生成失败'))
+    fake.documents.list.mockResolvedValue([])
+    fake.jobs.readStream.mockRejectedValue(new Error('生成失败'))
 
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
     await pipeline.handleGenerateApiDocs()
@@ -330,4 +296,9 @@ describe('失败收尾的落点（部分完成，票 #85）', () => {
     expect(pipeline.docError.value).toBe('生成失败')
     expect(documents.partialOf('api-docs')).toBe(false)
   })
+})
+
+afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
 })

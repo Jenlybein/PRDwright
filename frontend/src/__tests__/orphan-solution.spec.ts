@@ -1,13 +1,15 @@
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
+
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
 
 import { useClarificationChat } from '@/composables/useClarificationChat'
 import { useDocumentPipeline } from '@/composables/useDocumentPipeline'
-import * as api from '@/services/api'
-import * as documentApi from '@/services/documentService'
 import { resetForTests as resetSubscriptions } from '@/services/runSubscriptions'
-import * as solutionApi from '@/services/solutionService'
 import { useDocumentsStore } from '@/stores/documents'
 import { useRunsStore } from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
@@ -27,49 +29,6 @@ import type { SolutionSummary } from '@/types'
  *    因为「有内容」这件事可能来自别的迟到路径（对话流把回复 push 回 `messages`），
  *    只靠第 1 点守不全。
  */
-
-vi.mock('@/services/api', () => ({
-  createJob: vi.fn(),
-  readJobStream: vi.fn(),
-  syncSummaryFromConversation: vi.fn(),
-  continueConversationStream: vi.fn(),
-  startConversationStream: vi.fn(),
-}))
-
-vi.mock('@/services/solutionService', () => ({
-  SolutionNotFoundError: class SolutionNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'SolutionNotFoundError'
-    }
-  },
-  fetchSolutions: vi.fn(async () => []),
-  fetchSolution: vi.fn(),
-  // 对话轮次：对话任务收尾后要按方案 id 重拉一次，漏列就会在 `refreshTurns` 里抛错
-  fetchTurns: vi.fn(async () => []),
-  clearTurns: vi.fn(async () => {}),
-  createSolution: vi.fn(),
-  updateSolution: vi.fn(),
-  deleteSolution: vi.fn(),
-}))
-
-vi.mock('@/services/documentService', () => ({
-  DocumentsNotFoundError: class DocumentsNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'DocumentsNotFoundError'
-    }
-  },
-  DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
-    constructor(message = '正文已被更新，请刷新后重试') {
-      super(message)
-      this.name = 'DocumentVersionConflictError'
-    }
-  },
-  fetchDocuments: vi.fn(async () => []),
-  saveDocument: vi.fn(async () => undefined),
-  fetchDeliveryZip: vi.fn(),
-}))
 
 /** 造一份方案摘要 */
 function summary(id: number): SolutionSummary {
@@ -98,6 +57,9 @@ let solutions: ReturnType<typeof useSolutionsStore>
 let documents: ReturnType<typeof useDocumentsStore>
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   setActivePinia(createPinia())
   vi.clearAllMocks()
   // 订阅登记表是模块级的：不清会让上一个用例挂在同一 jobId 上的订阅挡掉这一次的订阅
@@ -107,17 +69,17 @@ beforeEach(() => {
   solutions = useSolutionsStore()
   documents = useDocumentsStore()
 
-  vi.mocked(api.createJob).mockResolvedValue({ jobId: 12, status: 'running' })
-  vi.mocked(api.readJobStream).mockResolvedValue({ conversationId: '', reply: '', asks: [] })
-  vi.mocked(solutionApi.createSolution).mockResolvedValue(summary(1))
-  vi.mocked(solutionApi.updateSolution).mockImplementation(async (id, payload) => ({
+  fake.jobs.create.mockResolvedValue({ jobId: 12, status: 'running' })
+  fake.jobs.readStream.mockResolvedValue({ conversationId: '', reply: '', asks: [] })
+  fake.solutions.create.mockResolvedValue(summary(1))
+  fake.solutions.update.mockImplementation(async (id, payload) => ({
     ...summary(id),
     title: payload.title,
     mode: payload.mode,
     stage: payload.stage,
     state: payload.state,
   }))
-  vi.mocked(solutionApi.deleteSolution).mockResolvedValue(undefined)
+  fake.solutions.delete.mockResolvedValue(undefined)
 })
 
 describe('删除方案后迟到的回调', () => {
@@ -126,13 +88,13 @@ describe('删除方案后迟到的回调', () => {
     workflow.chooseEntry('structured')
     workflow.summary = FULL_SUMMARY
     await solutions.flushPendingSave()
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
     expect(solutions.currentId).toBe(1)
 
     // 2. 发起一次生成，并让订阅「卡住」——模拟调用还在途中
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
     let releaseStream: (() => void) | undefined
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       await new Promise<void>((resolve) => {
         releaseStream = resolve
       })
@@ -143,12 +105,12 @@ describe('删除方案后迟到的回调', () => {
 
     const generating = pipeline.generatePrd()
     await flushPromises()
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
     // 生成态已置位，且任务指针已落库（真实链路的形状）
     expect(workflow.viewState).toBe('generating-prd')
 
     // 3. 用户在调用进行中删除了当前方案
-    vi.mocked(solutionApi.createSolution).mockClear()
+    fake.solutions.create.mockClear()
     await solutions.remove(1)
 
     expect(solutions.currentId).toBeNull()
@@ -181,7 +143,7 @@ describe('删除方案后迟到的回调', () => {
     await solutions.flushPendingSave()
 
     // 关键断言：没有新建出第二份方案（列表里不会冒出「未命名方案 · MM-DD HH:mm」）
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
     expect(solutions.currentId).toBeNull()
     expect(solutions.items.some((item) => item.id !== 1)).toBe(false)
   })
@@ -195,7 +157,7 @@ describe('删除方案后迟到的回调', () => {
     expect(solutions.currentId).toBe(1)
 
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
-    vi.mocked(api.readJobStream).mockResolvedValue({
+    fake.jobs.readStream.mockResolvedValue({
       conversationId: '',
       reply: '# 正常 PRD',
       asks: [],
@@ -224,7 +186,7 @@ describe('删除方案后迟到的回调', () => {
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
     let releaseStream: (() => void) | undefined
     let streamingWhileLive = ''
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       // 正常流：事件应当照常落进预览缓冲（守卫不能误伤）
       handlers?.onChunk?.({ text: '接口正文' })
       streamingWhileLive = pipeline.docStreamingContent.value
@@ -238,7 +200,7 @@ describe('删除方案后迟到的回调', () => {
 
     const generating = pipeline.handleGenerateApiDocs()
     await flushPromises()
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
     // 反向断言（同一条链路）：没删方案时 chunk 必须真的写进缓冲
     expect(streamingWhileLive).toBe('接口正文')
 
@@ -270,7 +232,7 @@ describe('删除方案后迟到的回调', () => {
     // 两条流各自「卡住」，按被调用的顺序放行：0 = A，1 = B
     const releases: Array<() => void> = []
     let streamCount = 0
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       const index = streamCount
       streamCount += 1
       await new Promise<void>((resolve) => {
@@ -300,7 +262,7 @@ describe('删除方案后迟到的回调', () => {
     //    共享代次被覆盖就发生在这里。
     //    运行态已随 `remove` → `reset()` → `runs.clear()` 一起清空：A 的订阅不再挡住界面
     //    （判据是「本方案有没有在途任务」，而不是一个与方案无关的全局布尔）。
-    vi.mocked(solutionApi.createSolution).mockResolvedValue(summary(2))
+    fake.solutions.create.mockResolvedValue(summary(2))
     workflow.chooseEntry('structured')
     workflow.summary = FULL_SUMMARY
     await solutions.flushPendingSave()
@@ -352,7 +314,7 @@ describe('删除方案后迟到的回调', () => {
 
     // 两次 createJob 拿到不同的任务 id，才看得出指针是被谁清掉的
     let nextJobId = 12
-    vi.mocked(api.createJob).mockImplementation(async () => {
+    fake.jobs.create.mockImplementation(async () => {
       const jobId = nextJobId
       nextJobId += 1
       return { jobId, status: 'running' }
@@ -361,7 +323,7 @@ describe('删除方案后迟到的回调', () => {
     const pipeline = useDocumentPipeline({ onNotice: () => {} })
     const releases: Array<() => void> = []
     let streamCount = 0
-    vi.mocked(api.readJobStream).mockImplementation(async () => {
+    fake.jobs.readStream.mockImplementation(async () => {
       const index = streamCount
       streamCount += 1
       await new Promise<void>((resolve) => {
@@ -377,11 +339,11 @@ describe('删除方案后迟到的回调', () => {
     documents.contents.prd = '# A 的 PRD'
     const jobA = startA(pipeline)
     await flushPromises()
-    expect(workflow.activeJobId).toBe(12)
+    expect((useRunsStore().pointer?.jobId ?? null)).toBe(12)
 
     // 删除 A，再建 B 并让 B 也发起一次生成
     await solutions.remove(1)
-    vi.mocked(solutionApi.createSolution).mockResolvedValue(summary(2))
+    fake.solutions.create.mockResolvedValue(summary(2))
     workflow.chooseEntry('structured')
     workflow.summary = FULL_SUMMARY
     await solutions.flushPendingSave()
@@ -390,7 +352,7 @@ describe('删除方案后迟到的回调', () => {
     documents.contents.prd = '# B 的 PRD'
     const jobB = pipeline.handleGenerateApiDocs()
     await flushPromises()
-    expect(workflow.activeJobId).toBe(13)
+    expect((useRunsStore().pointer?.jobId ?? null)).toBe(13)
 
     // 放行 A 的迟到收尾
     releases[0]?.()
@@ -398,8 +360,8 @@ describe('删除方案后迟到的回调', () => {
     await flushPromises()
 
     // B 仍然握着**自己**的任务指针（刷新后能靠它重连），文档也没被 A 写进来
-    expect(workflow.activeJobId).toBe(13)
-    expect(workflow.activeJobKind).toBe('api-docs')
+    expect((useRunsStore().pointer?.jobId ?? null)).toBe(13)
+    expect((useRunsStore().pointer?.jobKind ?? null)).toBe('api-docs')
     expect(documents.contents['api-docs']).toBe('')
     expect(pipeline.docError.value).toBe('')
 
@@ -466,7 +428,7 @@ describe('删除方案后迟到的回调', () => {
     await solutions.flushPendingSave()
 
     let nextJobId = 13
-    vi.mocked(api.createJob).mockImplementation(async () => {
+    fake.jobs.create.mockImplementation(async () => {
       const jobId = nextJobId
       nextJobId += 1
       return { jobId, status: 'running' }
@@ -474,7 +436,7 @@ describe('删除方案后迟到的回调', () => {
 
     const releases: Array<() => void> = []
     let streamCount = 0
-    vi.mocked(api.readJobStream).mockImplementation(async () => {
+    fake.jobs.readStream.mockImplementation(async () => {
       const index = streamCount
       streamCount += 1
       await new Promise<void>((resolve) => {
@@ -489,25 +451,25 @@ describe('删除方案后迟到的回调', () => {
     useRunsStore().restore({ jobId: 12, solutionId: 1, jobKind: 'api-docs', docKind: 'api-docs' })
     const reconnecting = pipeline.reconnectJob(12)
     await flushPromises()
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
 
     // 删掉方案 A，再在方案 B 里起一个新任务
     await solutions.remove(1)
-    vi.mocked(solutionApi.createSolution).mockResolvedValue(summary(2))
+    fake.solutions.create.mockResolvedValue(summary(2))
     workflow.chooseEntry('structured')
     workflow.summary = FULL_SUMMARY
     await solutions.flushPendingSave()
     documents.contents.prd = '# B 的 PRD'
     const jobB = pipeline.handleGenerateApiDocs()
     await flushPromises()
-    expect(workflow.activeJobId).toBe(13)
+    expect((useRunsStore().pointer?.jobId ?? null)).toBe(13)
 
     // A 的重连迟到收尾
     releases[0]?.()
     await reconnecting
     await flushPromises()
 
-    expect(workflow.activeJobId).toBe(13)
+    expect((useRunsStore().pointer?.jobId ?? null)).toBe(13)
 
     releases[1]?.()
     await jobB
@@ -523,7 +485,7 @@ describe('删除方案后迟到的回调', () => {
 
     await solutions.flushPendingSave()
 
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
     expect(solutions.currentId).toBeNull()
   })
 
@@ -545,8 +507,8 @@ describe('删除方案后迟到的回调', () => {
 
     // 让澄清回复「卡住」：模拟模型还在生成，任务已经在途
     let releaseStream: (() => void) | undefined
-    vi.mocked(api.createJob).mockResolvedValue({ jobId: 21, status: 'running' })
-    vi.mocked(api.readJobStream).mockImplementation(async () => {
+    fake.jobs.create.mockResolvedValue({ jobId: 21, status: 'running' })
+    fake.jobs.readStream.mockImplementation(async () => {
       await new Promise<void>((resolve) => {
         releaseStream = resolve
       })
@@ -556,12 +518,12 @@ describe('删除方案后迟到的回调', () => {
     const chatting = chat.sendMessage('继续聊')
     await flushPromises()
     // 一条对话任务确实已经在途（这条链路的入口不再是裸的流式请求）
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
     // 用户消息是删除之前由用户自己发的（乐观插入），此时还在列表里
     expect(workflow.messages.map((message) => message.content)).toContain('继续聊')
 
     // 1. 用户在回复途中删掉了当前方案
-    vi.mocked(solutionApi.createSolution).mockClear()
+    fake.solutions.create.mockClear()
     await solutions.remove(1)
     expect(workflow.messages).toHaveLength(0)
 
@@ -582,7 +544,12 @@ describe('删除方案后迟到的回调', () => {
 
     // 关上最后一道：即便此刻触发一次保存，也不会冒出「未命名方案」
     await solutions.flushPendingSave()
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
     expect(solutions.currentId).toBeNull()
   })
+})
+
+afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
 })

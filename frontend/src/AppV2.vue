@@ -21,7 +21,8 @@ import VersionDrawer from '@/components/ui/VersionDrawer.vue'
 import type { AnswerPayload } from '@/components/ClarificationAskList.vue'
 import { useClarificationChat } from '@/composables/useClarificationChat'
 import { useDocumentPipeline } from '@/composables/useDocumentPipeline'
-import { fetchActiveJobs, onUnauthorized, type JobStatusSummary } from '@/services/api'
+import type { JobStatusSummary } from '@/services/api'
+import { backend } from '@/services/backend'
 import { useAuthStore } from '@/stores/auth'
 import { useDocumentsStore } from '@/stores/documents'
 import { useDocumentVersionsStore } from '@/stores/documentVersions'
@@ -35,6 +36,7 @@ import {
   deliveryReadyNotice,
   docKindOfGeneratingState,
   docKindOfState,
+  DOCUMENT_TITLES,
   documentKindOfChatStage,
   entrySpecForDisplay,
   fromBackendJobKind,
@@ -151,13 +153,6 @@ const runs = useRunsStore()
 const documents = useDocumentsStore()
 const { contents: documentContents, hasPrd, hasApiDocs, hasPrompts } = storeToRefs(documents)
 
-/** 三份产物各自的展示名（回执与提示语共用一套说法，不各写一份） */
-const DOC_TITLES: Record<DocumentKind, string> = {
-  prd: 'PRD',
-  'api-docs': '接口文档',
-  prompts: '提示词套件',
-}
-
 /**
  * 表单组件的 key。
  * 「重新开始」时自增，强制重建表单组件，确保里面的编辑器回到空状态。
@@ -268,7 +263,7 @@ const auth = useAuthStore()
  * 在应用根部注册一次，而不是每个调用点各自判断：漏掉一处，用户看到的就是
  * 一句莫名其妙的「请求失败」，而不是「请先登录」。
  */
-onUnauthorized((message) => auth.requireLogin(message))
+backend().onUnauthorized((message) => auth.requireLogin(message))
 
 // 会话是 HttpOnly Cookie，前端读不到，登录态只能问后端
 void auth.load()
@@ -304,19 +299,20 @@ watch(
 )
 
 /**
- * 方案被创建后，把地址从 `/v2` 换成 `/v2/{id}`。
- *
- * 用 `replace` 而不是 `push`：用户如果按返回键，期望是「回到上一份方案」或「离开」，
- * 而不是回到「那份刚刚还不存在的新建页」——那一步在历史里没有意义。
+ * 同步活动方案 id 到路由地址（替代旧的 `setCreatedHandler` / `setOpenedHandler` 回调倒灌）：
+ * - 方案创建后由 `/v2` `replace` 到 `/v2/{id}`；
+ * - 切回新建态或打开已删方案回退时归位到 `/v2`。
  */
-solutions.setCreatedHandler((id) => {
-  if (routeSolutionId.value !== id) void router.replace(`/v2/${id}`)
-})
-
-// 打开方案后若地址与当前 id 不一致（例如方案已被删除而地址还留着旧 id），把地址归位
-solutions.setOpenedHandler((id) => {
-  if (id === null && routeSolutionId.value !== null) void router.replace('/v2')
-})
+watch(
+  () => solutions.currentId,
+  (id) => {
+    if (id !== null && routeSolutionId.value !== id) {
+      void router.replace(`/v2/${id}`)
+    } else if (id === null && routeSolutionId.value !== null && !solutions.loading) {
+      void router.replace('/v2')
+    }
+  },
+)
 
 /**
  * 恢复快照后自动「静默重连」进行中的生成任务。
@@ -365,12 +361,14 @@ async function resumeAfterRestore(): Promise<void> {
   //    指针要等「登记运行态之后的那次 flush」才落库，这中间有一个很短的窗口；
   //    在窗口里刷新，指针就没了，而任务还在后端跑——不兜底的话这一轮永远接不回来。
   if (store.viewState === 'chatting') {
-    const running = await fetchActiveJobs({
-      solutionId: solutions.currentId,
-      kind: 'chat',
-      // 七态（票 #84）：在途是 pending / running / cancelling 三个值，不再只有一个 running
-      status: ACTIVE_JOB_STATE_QUERY,
-    }).catch(() => [])
+    const running = await backend()
+      .jobs.listActive({
+        solutionId: solutions.currentId,
+        kind: 'chat',
+        // 七态（票 #84）：在途是 pending / running / cancelling 三个值，不再只有一个 running
+        status: ACTIVE_JOB_STATE_QUERY,
+      })
+      .catch(() => [])
     const match = running[0]
     if (match) {
       runs.restore({
@@ -401,7 +399,7 @@ async function resumeAfterRestore(): Promise<void> {
   if (!docKind && store.viewState !== 'chatting') return
 
   try {
-    const jobs = await fetchActiveJobs({
+    const jobs = await backend().jobs.listActive({
       solutionId: solutions.currentId,
       status: ACTIVE_JOB_STATE_QUERY,
     })
@@ -485,41 +483,16 @@ async function loadAndResume(id: number): Promise<void> {
   resumingSolutionIds.add(id)
   try {
     const ok = await solutions.openSolution(id)
-    if (ok) await resumeAfterRestore()
+    if (ok) {
+      await resumeAfterRestore()
+    } else if (solutions.currentId === null && routeSolutionId.value !== null) {
+      // 方案不存在（404）等原因未能打开：把地址归位到 `/v2`
+      void router.replace('/v2')
+    }
   } finally {
     resumingSolutionIds.delete(id)
   }
 }
-
-/**
- * 方案保存失败一律浮层提示（红色）。
- *
- * 从前这里只管「地址指向的方案打不开」，其余保存失败靠内容区那一行内联红字兜着；那一行
- * 撤掉之后（提示改成了全局浮层，见模板），这里就得把**所有**失败接住——自动保存成功可以
- * 静默，失败不能没有交代。
- *
- * `message !== previous` 是防刷屏：同一原因每 1.5 秒重试一次，文案没变就不再闪。
- */
-watch(
-  () => solutions.saveError,
-  (message, previous) => {
-    if (message && message !== previous) flashSavedTip(message, 'danger')
-  },
-)
-
-/**
- * 文档手改的落库是**静默**的：成功不提示——每敲几秒弹一次会把界面淹没。
- * 只有**失败**才闪一次红色提示；同一原因反复重试（网络抖动）不再刷屏。
- *
- * 注意 `documents.saveError` 也承载「打开方案时读取文档失败」，这里不区分来源：
- * 两者对用户都是「这份文档没对上」，共用一句提示可以接受。
- */
-watch(
-  () => documents.saveError,
-  (message, previous) => {
-    if (message && message !== previous) flashSavedTip(message, 'danger')
-  },
-)
 
 // ---------------------------------------------------------------------------
 // 交付页入口的提示
@@ -581,8 +554,7 @@ watch(routeSolutionId, (id) => {
  * 真正可靠的落库时机是「切换方案」与「组件卸载」，`beforeunload` 只是兜底。
  */
 function handleBeforeUnload(): void {
-  void solutions.flushPendingSave()
-  void documents.flushPendingSave()
+  void solutions.flushAll()
 }
 
 onMounted(() => {
@@ -591,8 +563,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload)
-  void solutions.flushPendingSave()
-  void documents.flushPendingSave()
+  void solutions.flushAll()
 })
 
 // ---------------------------------------------------------------------------
@@ -931,20 +902,6 @@ watch(activeDocKind, () => {
   versions.clearPreview()
 })
 
-/** 换方案时清掉上一个方案的版本列表（否则打开新方案会先闪一下旧方案的版本） */
-watch(
-  () => documents.solutionId,
-  () => versions.clear(),
-)
-
-/** 版本操作失败（读取 / 写入）闪一条红色提示；抽屉列表区也会显示同一原因 */
-watch(
-  () => versions.error,
-  (message, previous) => {
-    if (message && message !== previous) flashSavedTip(message, 'danger')
-  },
-)
-
 // ---------------------------------------------------------------------------
 // 澄清对话：四条线程，各一个实例
 //
@@ -984,6 +941,25 @@ const chats = {
     clearHistory: false,
   }),
 }
+
+/** 方案保存 / 文档手改 / 版本操作三路失败统一弹出红色提示，相同文案不刷屏 */
+watch(
+  [() => solutions.saveError, () => documents.saveError, () => versions.error],
+  (now, prev) => {
+    for (let i = 0; i < now.length; i += 1) {
+      const message = now[i]
+      if (message && message !== prev[i]) flashSavedTip(message, 'danger')
+    }
+  },
+)
+
+/** 方案切换 / 新建 / 删除时原子清掉外壳级临时态（运行视图压制位、版本抽屉、对话缓冲） */
+const unbindShellSessionSwitch = solutions.onSessionSwitch(() => {
+  suppressedFor.value = null
+  versionDrawerOpen.value = false
+  for (const chat of Object.values(chats)) chat.reset()
+})
+onBeforeUnmount(unbindShellSessionSwitch)
 
 /**
  * 对话栏当前该听哪一套。
@@ -1068,7 +1044,7 @@ async function handleReturnToChat(): Promise<void> {
   if (!material) return
   await chats[chatStageForDocument(kind)].startConversationWithAnswers(
     { document: material.document, pending_items: material.pendingItems },
-    `正在梳理这份${DOC_TITLES[kind]}的待确认项`,
+    `正在梳理这份${DOCUMENT_TITLES[kind]}的待确认项`,
   )
 }
 

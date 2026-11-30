@@ -1,7 +1,7 @@
 import { AxiosError, AxiosHeaders } from 'axios'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import http from '../services/api'
+import http from '../services/http'
 import {
   DocumentVersionConflictError,
   DocumentsNotFoundError,
@@ -27,10 +27,6 @@ import {
  * 3. 回执（`last_run_summary`）**按不透明对象透传**，结构对不上只让这一份「不显示回执」，
  *    不能把整条文档丢掉；同理未知 `kind` 只丢那一条，不影响其它文档。
  */
-
-vi.mock('../services/api', () => ({
-  default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
-}))
 
 /** 造一个带后端错误响应体的 AxiosError（`isAxiosError` 为真） */
 function axiosError(status: number, detail?: unknown): AxiosError {
@@ -58,7 +54,14 @@ function backendDocument(overrides: Record<string, unknown> = {}): Record<string
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.spyOn(http, 'get').mockResolvedValue({ data: {} })
+  vi.spyOn(http, 'post').mockResolvedValue({ data: {} })
+  vi.spyOn(http, 'put').mockResolvedValue({ data: {} })
+  vi.spyOn(http, 'delete').mockResolvedValue({ data: {} })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('fromBackendKind', () => {

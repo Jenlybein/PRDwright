@@ -1123,33 +1123,20 @@ function parseActiveJobId(value: unknown): number | null {
 }
 
 /**
- * 把后端的传输形状（snake_case）还原成前端状态。
- *
- * 只做**形状搬运**，不做校验与降级——那是 `normalizeSessionSnapshot` 的事。
- * 分成两步是为了让「哪些值可信」只有一个判断点：搬运层不认识业务规则，
- * 校验层也不关心字段怎么拼。
+ * 把后端的传输形状（snake_case）还原成前端状态——唯一实现在 `services/codec.ts`，这里再导出兼容既有调用。
  */
-export function fromStatePayload(state: SolutionStatePayload | null | undefined): SessionDataV2 {
-  const raw = state ?? ({} as Partial<SolutionStatePayload>)
-  return {
-    viewState: (raw.view_state || 'entry') as ViewState,
-    entryMode: raw.entry_mode ? (raw.entry_mode as EntryMode) : null,
-    summary: raw.summary ?? null,
-    chatTab: (raw.chat_tab || 'requirement') as ChatStage,
-    quickInput: {
-      productName: raw.quick_product_name ?? '',
-      requirements: raw.quick_requirements ?? '',
-    },
-    debugPrdText: raw.draft_prd_text ?? '',
-    pastePairInput: { prd: raw.paste_prd_text ?? '', apiDocs: raw.paste_api_docs_text ?? '' },
-    activeJobId: raw.active_job_id ?? null,
-    activeJobKind: raw.active_job_kind ? (raw.active_job_kind as DocKind) : null,
-    activeJobDocKind: raw.active_job_doc_kind
-      ? (raw.active_job_doc_kind as DocumentKind)
-      : null,
-    // `activeChatStage` 不在传输形状里：它由 `chatTab` 与 `activeJobKind` 共同表达，
-    // 由 `normalizeSessionSnapshot` 按「是不是对话任务」自行判定。
-  }
+export { fromStatePayload } from '@/services/codec'
+
+/** 三份产物的唯一展示短名表（文件名、提示语、审阅/交付页共用） */
+export const DOCUMENT_TITLES: Record<DocumentKind, string> = {
+  prd: 'PRD',
+  'api-docs': '接口文档',
+  prompts: '提示词套件',
+}
+
+/** 文档卡片与审阅页标题（PRD 写作「PRD 文档」，其余同短名） */
+export function documentHeadingOf(kind: DocumentKind): string {
+  return kind === 'prd' ? 'PRD 文档' : DOCUMENT_TITLES[kind]
 }
 
 /** 快照解析结果 */

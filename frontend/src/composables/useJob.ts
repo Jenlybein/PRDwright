@@ -35,14 +35,8 @@
 
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 
-import {
-  cancelJob,
-  createJob,
-  readJobStream,
-  type CreateJobPayload,
-  type StreamHandlers,
-  type StreamResult,
-} from '@/services/api'
+import type { CreateJobPayload, StreamHandlers, StreamResult } from '@/services/api'
+import { backend } from '@/services/backend'
 import { ApiError } from '@/services/errors'
 import {
   isSubscribed,
@@ -302,8 +296,8 @@ export function useJob() {
       try {
         const result =
           cursor === undefined
-            ? await readJobStream(jobId, handlers, signal)
-            : await readJobStream(jobId, handlers, signal, cursor)
+            ? await backend().jobs.readStream(jobId, handlers, signal)
+            : await backend().jobs.readStream(jobId, handlers, signal, cursor)
         cursors.delete(jobId)
         return result
       } catch (caught) {
@@ -340,7 +334,7 @@ export function useJob() {
       await solutions.flushPendingSave()
 
       // 2. 创建任务
-      const created = await createJob({ kind, solutionId: solutions.currentId, ...input })
+      const created = await backend().jobs.create({ kind, solutionId: solutions.currentId, ...input })
 
       // 3. 切到生成态（`goTo` 必须在登记运行态之前：登记之后界面就是「忙」的了）
       const target = GENERATING_STATE[kind]
@@ -441,7 +435,7 @@ export function useJob() {
    */
   async function cancel(jobId: number): Promise<boolean> {
     try {
-      return await cancelJob(jobId)
+      return await backend().jobs.cancel(jobId)
     } catch (caught) {
       // 取消失败不该把界面卡在等待态：记一条错误，交给调用方决定要不要提示。
       lastError.value = caught instanceof Error ? caught.message : String(caught)

@@ -829,8 +829,8 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | **#106** | T6 | 管理端跨端契约守卫、现网双 Bug 修复、本地时间统一与后台单事务 | 已实现 |
 | **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 已实现 |
 | **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 已实现 |
-| **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 待开始 |
-| **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 阻塞于 #110 |
+| **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 已实现 |
+| **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 待开始 |
 | **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 待开始 |
 | **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 待开始 |
 
@@ -878,5 +878,15 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 新增行为与契约守卫：`backend/tests/test_prompt_three_tier_and_slim_pipeline.py`（6 条，覆盖 `SKILL.md` 运行时注入与防重边界、`prompts-guide.md` 零 `.format()` 与无四层花括号、`document_service` 减负与死入口清理、`stream_reply` 过滤原语在异常/错误事件下必刷尾、`ConversationService` 无状态与旧路由 OpenAPI 反向守卫、三套技能包缺失 `SKILL.md` 必降级）。
    - 同步清理与迁移：移除 `test_conversation_prompt.py` / `test_conversation_tool_result.py` / `test_conversation_asks_stream.py` 中旧直连路由与内存会话用例（改为走任务通道 / `POST /api/jobs` 同步校验 `profile_key`），迁移 10 份测试退出 `document_store.{save_document,commit_generated}`，迁移 18 份测试从 `document_service.get_llm` 改打 `llm_factory.get_llm` 并在 `conftest.py` 重置指纹缓存。
    - 后端全量离线回归：`cd backend && uv run pytest -q` → **1538 passed / 0 failed / 0 skipped**（实测基线 1538 条 = 原 1546 + 本票新增 6 - 14 退役旧直连路由/死方法用例；`test_closeout_docs.py` 全绿）。
+
+### 16.6 本票 #110（T4）范围与验收
+
+1. **服务层去重与死代码清理**：拆出 `frontend/src/services/http.ts`（axios + 401 + SSE + 唯一 `extractBackendMessage`）与 `frontend/src/services/codec.ts`（唯一 `toBackendKind` / `parsePendingItems` / `SolutionStatePayload` 编解码与通用 `describeJobError`）；删除 `api.ts` 零调用的 `startConversationStream` / `continueConversationStream`。
+2. **`BackendClient` 真接缝与去 `vi.mock`**：新增 `frontend/src/services/backend.ts`（`backend()` / `installBackend()`）与测试共享 `frontend/src/__tests__/support/fakeBackend.ts`，替换全部测试里的服务层 `vi.mock` 与手抄假错误类。
+3. **防抖单飞保存器与方案会话原子化**：抽出 `frontend/src/utils/singleFlightSaver.ts` 替代 `solutions.ts` / `documents.ts` 重复实现；`solutions.ts` 收口 `flushAll()` 与原子切换顺序，`runSummarySync` 补 `sessionEpoch` 守卫；`AppV2.vue` 去回调倒灌并合错误 watcher，`workflow.ts` 删 6 个 `runs` 浅转发，统一 5 处文档标题至 `DOCUMENT_TITLES`。
+4. **复测与收口**：
+   - 新增行为与契约守卫：`frontend/src/__tests__/backend-seam-and-session-atomicity.spec.ts`（5 条，覆盖退役旧对话流与 `describeJobError` 通用化、`singleFlightSaver` 防抖单飞与失败不死循环、`backend()` 真接缝与 `workflow.ts` 删 6 个浅转发、`runSummarySync` 的 `sessionEpoch` 跨方案隔离、全仓零服务层 `vi.mock` 与 `DOCUMENT_TITLES` 唯一源）。
+   - 全量测试去 `vi.mock` 迁移：11 份 store/composable/组件测试接入 `installBackend(createFakeBackend())`，2 份 HTTP 适配器测试改为直接 spy `services/http.ts`，清除 28 块服务层 `vi.mock` 与 10 份手抄假错误类；`api.spec.ts` 移除已退役的 4 条 `continue-stream` 用例。
+   - 用户端全量离线回归：`cd frontend && npm run build && npm run test:unit -- --run` → **46 文件 / 780 passed / 0 failed**（基线 45 文件 / 779 条 + 5 新增 - 4 退役），`vue-tsc --build` + `vite build` 通过；`backend/tests/test_closeout_docs.py` 全绿。
 
 

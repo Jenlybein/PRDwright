@@ -6,6 +6,7 @@ import type { DocType } from '@/utils/download'
 import AppActionBar from '@/components/ui/AppActionBar.vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import { DOWNLOAD_ICON } from '@/utils/icons'
+import { documentHeadingOf } from '@/utils/workflow'
 
 /**
  * 全部完成阶段视图。
@@ -63,7 +64,7 @@ interface DoneCard {
 const ALL_CARDS = computed<DoneCard[]>(() => [
   {
     docType: 'prd',
-    title: 'PRD 文档',
+    title: documentHeadingOf('prd'),
     state: 'review-prd',
     iconWrap: 'bg-primary-50 dark:bg-primary-950/40',
     iconColor: 'text-primary-600',
@@ -73,7 +74,7 @@ const ALL_CARDS = computed<DoneCard[]>(() => [
   },
   {
     docType: 'api-docs',
-    title: '接口文档',
+    title: documentHeadingOf('api-docs'),
     state: 'review-api-docs',
     iconWrap: 'bg-primary-50 dark:bg-primary-950/40',
     iconColor: 'text-primary-600',
@@ -83,7 +84,7 @@ const ALL_CARDS = computed<DoneCard[]>(() => [
   },
   {
     docType: 'prompts',
-    title: '提示词套件',
+    title: documentHeadingOf('prompts'),
     state: 'review-prompts',
     iconWrap: 'bg-success-surface',
     iconColor: 'text-success-fg',

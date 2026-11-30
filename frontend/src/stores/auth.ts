@@ -13,12 +13,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import {
-  fetchCurrentUser,
-  login as loginRequest,
-  logout as logoutRequest,
-  register as registerRequest,
-} from '@/services/authService'
+import { backend } from '@/services/backend'
 import type { AuthUser, LoginPayload, RegisterPayload } from '@/types'
 
 /** 弹窗的两个页签 */
@@ -102,7 +97,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (ready.value) return
     ready.value = true
     try {
-      user.value = await fetchCurrentUser()
+      user.value = await backend().auth.fetchCurrentUser()
     } catch {
       user.value = null
     }
@@ -113,7 +108,7 @@ export const useAuthStore = defineStore('auth', () => {
     submitting.value = true
     errorMessage.value = ''
     try {
-      user.value = await loginRequest(payload)
+      user.value = await backend().auth.login(payload)
       closeDialog()
       return true
     } catch (error) {
@@ -129,7 +124,7 @@ export const useAuthStore = defineStore('auth', () => {
     submitting.value = true
     errorMessage.value = ''
     try {
-      user.value = await registerRequest(payload)
+      user.value = await backend().auth.register(payload)
       closeDialog()
       return true
     } catch (error) {
@@ -148,7 +143,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function logout(): Promise<void> {
     try {
-      await logoutRequest()
+      await backend().auth.logout()
     } catch {
       // 网络问题时忽略：本地状态无论如何都要清干净
     }

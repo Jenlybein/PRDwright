@@ -11,6 +11,7 @@ import StaleArtifactBanner from '@/components/ui/StaleArtifactBanner.vue'
 import type { PendingItem, ReviewConclusion, RunSummary, ViewState } from '@/types'
 import { DOWNLOAD_ICON } from '@/utils/icons'
 import { formatDuration, formatTokens } from '@/utils/metering'
+import { DOCUMENT_TITLES } from '@/utils/workflow'
 
 /**
  * 文档「待确认」阶段视图（PRD / 接口文档 / 提示词共用）。
@@ -325,7 +326,7 @@ const updateConfirmOpen = ref(false)
 
 /** 要重新生成的是哪一份（确认窗文案用） */
 const updateTargetLabel = computed(() =>
-  props.viewState === 'review-prompts' ? '提示词套件' : '接口文档',
+  props.viewState === 'review-prompts' ? DOCUMENT_TITLES.prompts : DOCUMENT_TITLES['api-docs'],
 )
 
 /**

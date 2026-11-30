@@ -98,3 +98,45 @@ export function isApiError(error: unknown, code?: BackendErrorCode): boolean {
   if (!(error instanceof ApiError)) return false
   return code === undefined || error.code === code
 }
+
+/**
+ * 未登录（HTTP 401）错误。
+ *
+ * 单独建一个类型，是为了让调用方能区分「功能出故障了」与「你还没登录」——
+ * 后者不该报错横幅，而应该弹登录窗。
+ */
+export class UnauthorizedError extends Error {
+  constructor(message = '请先登录后再使用该功能') {
+    super(message)
+    this.name = 'UnauthorizedError'
+  }
+}
+
+/** 方案不存在或不属于当前用户时抛出 */
+export class SolutionNotFoundError extends Error {
+  constructor() {
+    super('方案不存在或已被删除')
+    this.name = 'SolutionNotFoundError'
+  }
+}
+
+/** 方案不可见（不存在 / 不属于当前用户）时抛出（文档接口用） */
+export class DocumentsNotFoundError extends Error {
+  constructor() {
+    super('方案不存在或已被删除')
+    this.name = 'DocumentsNotFoundError'
+  }
+}
+
+/**
+ * 版本锁拒绝写入（后端 409 + `CONTENT_CHANGED`）时抛出。
+ *
+ * 含义：客户端保存时带的「我以为当前是第几版」已经不是库里的当前版本——此时绝不能
+ * 重试覆盖，应保留本地编辑副本并提示用户刷新。
+ */
+export class DocumentVersionConflictError extends Error {
+  constructor(message = '正文已被更新，请刷新后重试') {
+    super(message)
+    this.name = 'DocumentVersionConflictError'
+  }
+}

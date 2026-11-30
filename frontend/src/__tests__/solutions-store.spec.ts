@@ -1,8 +1,12 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { SolutionNotFoundError } from '@/services/errors'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
 
-import * as documentApi from '../services/documentService'
-import * as solutionApi from '../services/solutionService'
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
+
 import { useDocumentsStore } from '../stores/documents'
 import { useRunsStore } from '../stores/runs'
 import { SAVE_DEBOUNCE_MS, useSolutionsStore } from '../stores/solutions'
@@ -24,41 +28,6 @@ import { toState } from './support/solutionState'
  * **打开方案会连带拉一次产物正文**（它不在快照里，归后端 `documents` 表），
  * 因此这里也要把文档接口挡掉，否则用例会去打真实网络。
  */
-
-vi.mock('../services/solutionService', () => ({
-  SolutionNotFoundError: class SolutionNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'SolutionNotFoundError'
-    }
-  },
-  fetchSolutions: vi.fn(),
-  fetchSolution: vi.fn(),
-  // 对话轮次的读 / 写：`openSolution` 与对话收尾都会走它们（消息的真源是服务端 `chat_turns`），
-  // 漏列会让 `openSolution` 在 `fetchTurns` 上抛错、被 catch 吞成「打不开」
-  fetchTurns: vi.fn(async () => []),
-  clearTurns: vi.fn(async () => {}),
-  createSolution: vi.fn(),
-  updateSolution: vi.fn(),
-  deleteSolution: vi.fn(),
-}))
-
-vi.mock('../services/documentService', () => ({
-  DocumentsNotFoundError: class DocumentsNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'DocumentsNotFoundError'
-    }
-  },
-  DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
-    constructor(message = '正文已被更新，请刷新后重试') {
-      super(message)
-      this.name = 'DocumentVersionConflictError'
-    }
-  },
-  fetchDocuments: vi.fn(),
-  saveDocument: vi.fn(),
-}))
 
 /** 造一份摘要 */
 function summary(id: number, overrides: Partial<SolutionSummary> = {}): SolutionSummary {
@@ -96,6 +65,9 @@ let solutions: ReturnType<typeof useSolutionsStore>
 let documents: ReturnType<typeof useDocumentsStore>
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   vi.useFakeTimers()
   vi.clearAllMocks()
 
@@ -104,18 +76,20 @@ beforeEach(() => {
   solutions = useSolutionsStore()
   documents = useDocumentsStore()
 
-  vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([])
-  vi.mocked(solutionApi.createSolution).mockResolvedValue(summary(1))
-  vi.mocked(solutionApi.updateSolution).mockImplementation(async (id, payload) => ({
+  fake.solutions.list.mockResolvedValue([])
+  fake.solutions.create.mockResolvedValue(summary(1))
+  fake.solutions.update.mockImplementation(async (id, payload) => ({
     ...summary(id, { title: payload.title, mode: payload.mode, stage: payload.stage }),
     state: payload.state,
   }))
-  vi.mocked(solutionApi.deleteSolution).mockResolvedValue(undefined)
+  fake.solutions.delete.mockResolvedValue(undefined)
   // 默认「这份方案还没有任何文档」
-  vi.mocked(documentApi.fetchDocuments).mockResolvedValue([])
+  fake.documents.list.mockResolvedValue([])
 })
 
 afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
   vi.useRealTimers()
 })
 
@@ -129,7 +103,7 @@ describe('有内容了才建', () => {
     workflow.chooseEntry('structured')
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
   })
 
   it('填了产品名之后才创建，并把 id 登记下来', async () => {
@@ -143,7 +117,7 @@ describe('有内容了才建', () => {
     }
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
     expect(solutions.currentId).toBe(1)
     expect(solutions.isPersisted).toBe(true)
   })
@@ -152,7 +126,7 @@ describe('有内容了才建', () => {
     workflow.goTo('entry')
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
   })
 })
 
@@ -175,15 +149,12 @@ describe('创建与更新两条路径', () => {
     workflow.quickInput.requirements = '再改一句'
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(solutionApi.updateSolution).mock.calls[0]?.[0]).toBe(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.update.mock.calls[0]?.[0]).toBe(1)
   })
 
-  it('创建成功后回调通知（用于把地址换成 /v2/{id}）', async () => {
-    const onCreated = vi.fn()
-    solutions.setCreatedHandler(onCreated)
-
+  it('创建成功后 currentId 更新为新 id（AppV2 监听它把地址换成 /v2/{id}）', async () => {
     workflow.chooseEntry('structured')
     workflow.summary = {
       product_name: '订单系统',
@@ -194,11 +165,11 @@ describe('创建与更新两条路径', () => {
     }
     await advanceDebounce()
 
-    expect(onCreated).toHaveBeenCalledWith(1)
+    expect(solutions.currentId).toBe(1)
   })
 
   it('方案在别处被删（PUT 返回 null）：清掉 id、移出列表并给出提示', async () => {
-    vi.mocked(solutionApi.updateSolution).mockResolvedValue(null)
+    fake.solutions.update.mockResolvedValue(null)
 
     workflow.chooseEntry('structured')
     workflow.summary = {
@@ -234,15 +205,15 @@ describe('生成期间也保存', () => {
       mvp_features: [],
     }
     await advanceDebounce()
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    fake.solutions.update.mockClear()
 
     // 进入生成态并记下任务指针：这一步必须落库，否则刷新后无从重连
     workflow.viewState = 'generating-prd'
     beginRun(7)
     await advanceDebounce()
 
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
-    const payload = vi.mocked(solutionApi.updateSolution).mock.calls[0]?.[1]
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
+    const payload = fake.solutions.update.mock.calls[0]?.[1]
     // 列表里的进度只认**产物**：此刻三份产物都还没生成出来。
     // 但需求摘要已经提交过，所以停在「AI 对话」那一格，而不是退回「填写需求」——
     // 判据是 `hasChat`（有轮次**或**已提交摘要），消息现在由服务端异步取回，
@@ -265,15 +236,15 @@ describe('生成期间也保存', () => {
       mvp_features: [],
     }
     await advanceDebounce()
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    fake.solutions.update.mockClear()
 
     // 创建任务后紧接着 flush，把 activeJobId 落库（`useJob.start` 的第二次 flush）
     workflow.viewState = 'generating-prd'
     beginRun(9)
     await solutions.flushPendingSave()
 
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
-    const payload = vi.mocked(solutionApi.updateSolution).mock.calls[0]?.[1]
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
+    const payload = fake.solutions.update.mock.calls[0]?.[1]
     // 指针落在结构化状态列的 `active_job_id` 上（不再是整段 JSON 里的 camelCase）
     expect(payload?.state.active_job_id).toBe(9)
   })
@@ -291,7 +262,7 @@ describe('生成期间也保存', () => {
 
     workflow.viewState = 'generating-prd'
     await advanceDebounce()
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    fake.solutions.update.mockClear()
 
     // 生成结束：清掉任务指针并切到 review 态。产物正文此时已经拿到了，
     // 因此列表里的进度应当前进到「已出 PRD」——它算的是**产物**，不是当前页。
@@ -301,8 +272,8 @@ describe('生成期间也保存', () => {
     workflow.viewState = 'review-prd'
     await advanceDebounce()
 
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
-    const payload = vi.mocked(solutionApi.updateSolution).mock.calls[0]?.[1]
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
+    const payload = fake.solutions.update.mock.calls[0]?.[1]
     expect(payload?.stage).toBe('review-prd')
     // 任务已终态，指针不再留在快照里
     expect(payload?.state.active_job_id).toBeNull()
@@ -325,7 +296,7 @@ describe('标题规则', () => {
     }
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('订单系统')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('订单系统')
   })
 
   it('没有摘要时退回快捷入口的产品名', async () => {
@@ -334,7 +305,7 @@ describe('标题规则', () => {
     workflow.quickInput.requirements = '记账'
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('小账本')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('小账本')
   })
 
   it('只有粘贴的 PRD 时取首个一级标题', async () => {
@@ -342,7 +313,7 @@ describe('标题规则', () => {
     workflow.debugPrdText = '# 库存中台需求\n\n正文'
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('库存中台需求')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('库存中台需求')
   })
 
   it('什么都取不到时用带时间的默认标题', async () => {
@@ -350,7 +321,7 @@ describe('标题规则', () => {
     workflow.debugPrdText = '没有标题的一段话'
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toContain('未命名方案')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toContain('未命名方案')
   })
 
   it('双粘贴入口取所贴 PRD 的一级标题，不拿接口文档的标题', async () => {
@@ -360,7 +331,7 @@ describe('标题规则', () => {
     await advanceDebounce()
 
     // 接口文档是附属材料，它的标题多半是「XX 接口文档」，拿来当方案名反而更差
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('会员中心需求')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('会员中心需求')
   })
 
   it('多个来源都有内容时按「摘要 → 快捷输入 → 贴入 PRD → 双粘贴」的先后取值', async () => {
@@ -379,7 +350,7 @@ describe('标题规则', () => {
     workflow.pastePairInput.prd = '# 会员中心需求\n\n正文'
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('订单系统')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('订单系统')
   })
 
   it('没有摘要时快捷输入优先于两份粘贴稿', async () => {
@@ -390,7 +361,7 @@ describe('标题规则', () => {
     workflow.pastePairInput.prd = '# 会员中心需求\n\n正文'
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('小账本')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('小账本')
   })
 
   it('没有摘要与快捷输入时先取贴入的 PRD，再取双粘贴的 PRD', async () => {
@@ -399,7 +370,7 @@ describe('标题规则', () => {
     workflow.pastePairInput.prd = '# 会员中心需求\n\n正文'
     await advanceDebounce()
 
-    expect(vi.mocked(solutionApi.createSolution).mock.calls[0]?.[0].title).toBe('库存中台需求')
+    expect(fake.solutions.create.mock.calls[0]?.[0].title).toBe('库存中台需求')
   })
 })
 
@@ -443,7 +414,7 @@ describe('列表模式名与阶段名', () => {
 
 describe('保存失败与并发', () => {
   it('保存失败不丢内容：只记错误，内存里的内容还在', async () => {
-    vi.mocked(solutionApi.createSolution).mockRejectedValue(new Error('后端不可用'))
+    fake.solutions.create.mockRejectedValue(new Error('后端不可用'))
 
     workflow.chooseEntry('structured')
     workflow.summary = {
@@ -461,7 +432,7 @@ describe('保存失败与并发', () => {
   })
 
   it('保存成功会清掉上一次的错误提示', async () => {
-    vi.mocked(solutionApi.createSolution).mockRejectedValueOnce(new Error('抖了一下'))
+    fake.solutions.create.mockRejectedValueOnce(new Error('抖了一下'))
 
     workflow.chooseEntry('structured')
     workflow.summary = {
@@ -482,7 +453,7 @@ describe('保存失败与并发', () => {
   it('在途期间的变更会在请求回来后补存一次，避免交错写入', async () => {
     // 让第一次保存「卡住」，期间再改一次
     let release: (() => void) | undefined
-    vi.mocked(solutionApi.createSolution).mockImplementation(
+    fake.solutions.create.mockImplementation(
       () =>
         new Promise((resolve) => {
           release = () => resolve(summary(1))
@@ -498,25 +469,25 @@ describe('保存失败与并发', () => {
       mvp_features: [],
     }
     await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS)
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
 
     // 第一次还没回来，期间又改了一次
     workflow.quickInput.requirements = '改一句'
     await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS)
     // 在途期间不该并发再发一个请求
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
 
     release?.()
     await vi.runAllTimersAsync()
 
     // 第一次回来后补存了一次（此时已有 id，走 PUT）
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
   })
 
   it('防抖保存还在途时又 flush：不会并发创建出第二份方案', async () => {
     // 让首次创建「卡住」——这正是 `POST` 返回前 `currentId` 仍为 null 的窗口
     let release: (() => void) | undefined
-    vi.mocked(solutionApi.createSolution).mockImplementation(
+    fake.solutions.create.mockImplementation(
       () =>
         new Promise((resolve) => {
           release = () => resolve(summary(1))
@@ -534,19 +505,19 @@ describe('保存失败与并发', () => {
 
     // 防抖到点：创建请求已经发出，但还没回来
     await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS)
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
 
     // 此刻调用方（点跳转 / 开新方案）要求立即落库，flush 撞上在途请求
     const flushed = solutions.flushPendingSave()
     await vi.advanceTimersByTimeAsync(0)
 
     // 关键：在途期间绝不能并发再发一个 POST，否则库里会出现两份同样的方案
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
 
     release?.()
     await flushed
 
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
     expect(solutions.currentId).toBe(1)
     expect(solutions.isPersisted).toBe(true)
     expect(solutions.items).toHaveLength(1)
@@ -567,7 +538,7 @@ describe('保存失败与并发', () => {
 
     // 让这次 PUT「卡住」——用户在请求在途时点了删除
     let release: (() => void) | undefined
-    vi.mocked(solutionApi.updateSolution).mockImplementation(
+    fake.solutions.update.mockImplementation(
       (id, payload) =>
         new Promise((resolve) => {
           release = () => resolve({ ...summary(id), state: payload.state })
@@ -576,7 +547,7 @@ describe('保存失败与并发', () => {
 
     workflow.quickInput.requirements = '改一句'
     await advanceDebounce()
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
 
     await solutions.remove(1)
     expect(solutions.currentId).toBeNull()
@@ -596,7 +567,7 @@ describe('保存失败与并发', () => {
 
 describe('列表维护', () => {
   it('loadList 拉取列表并标记已加载', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(2), summary(1)])
+    fake.solutions.list.mockResolvedValue([summary(2), summary(1)])
 
     await solutions.loadList()
 
@@ -605,7 +576,7 @@ describe('列表维护', () => {
   })
 
   it('最新保存的方案会被提到列表最前', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(5), summary(1)])
+    fake.solutions.list.mockResolvedValue([summary(5), summary(1)])
     await solutions.loadList()
 
     workflow.chooseEntry('structured')
@@ -634,7 +605,7 @@ describe('列表维护', () => {
 
     await solutions.remove(1)
 
-    expect(solutionApi.deleteSolution).toHaveBeenCalledWith(1)
+    expect(fake.solutions.delete).toHaveBeenCalledWith(1)
     expect(solutions.currentId).toBeNull()
     expect(workflow.hasContent).toBe(false)
   })
@@ -646,7 +617,7 @@ describe('列表维护', () => {
 
 describe('openSolution', () => {
   it('拉详情、校验快照并回填 workflow，同时按方案 id 拉回产物正文', async () => {
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(8),
       state: toState({
         viewState: 'review-prd',
@@ -663,7 +634,7 @@ describe('openSolution', () => {
       }),
     })
     // 正文不在快照里，要单独从后端取
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       {
         kind: 'prd',
         content: '# PRD',
@@ -685,7 +656,7 @@ describe('openSolution', () => {
     expect(opened).toBe(true)
     expect(solutions.currentId).toBe(8)
     expect(workflow.viewState).toBe('review-prd')
-    expect(documentApi.fetchDocuments).toHaveBeenCalledWith(8)
+    expect(fake.documents.list).toHaveBeenCalledWith(8)
     expect(documents.contents.prd).toBe('# PRD')
   })
 
@@ -693,7 +664,7 @@ describe('openSolution', () => {
     // 老版本快照没有 `entryMode` 字段，恢复出来就是 null。这是**合法状态**：
     // 用户手上明明有一份已经存在的方案（`currentId` 非空），不能被「空壳方案」那道闸误伤。
     // 闸门只装在创建分支上，本用例就是它的反证。
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(9),
       state: toState({
         viewState: 'review-prd',
@@ -718,10 +689,10 @@ describe('openSolution', () => {
     workflow.quickInput.requirements = '改一句'
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
     // 顺带钉住「进度」这一列在 `entryMode === null` 时的回落口径：直通 `viewState`。
     // （原先由「还没选入口就落库」那条用例顺带覆盖，创建分支被闸住后只剩这条路径。）
-    expect(solutionApi.updateSolution).toHaveBeenCalledWith(
+    expect(fake.solutions.update).toHaveBeenCalledWith(
       9,
       expect.objectContaining({ stage: 'review-prd' }),
     )
@@ -729,7 +700,7 @@ describe('openSolution', () => {
   })
 
   it('快照落在生成中时降级到待确认状态', async () => {
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(8),
       state: toState({
         viewState: 'generating-prd',
@@ -746,16 +717,13 @@ describe('openSolution', () => {
     expect(workflow.downgrade).toBe('generating')
   })
 
-  it('方案不存在（404）时清 id 并通知路由退回新建页', async () => {
-    const onOpened = vi.fn()
-    solutions.setOpenedHandler(onOpened)
-    vi.mocked(solutionApi.fetchSolution).mockRejectedValue(new solutionApi.SolutionNotFoundError())
+  it('方案不存在（404）时清 id 并返回 false', async () => {
+    fake.solutions.get.mockRejectedValue(new SolutionNotFoundError())
 
     const opened = await solutions.openSolution(8)
 
     expect(opened).toBe(false)
     expect(solutions.currentId).toBeNull()
-    expect(onOpened).toHaveBeenCalledWith(null)
   })
 
   it('快照字段脏时逐项退回默认值，整份状态照样恢复（不再整份作废）', async () => {
@@ -764,7 +732,7 @@ describe('openSolution', () => {
     // 只在入参不是对象时才返回 null（见两处 docstring：「脏数据只会丢弃对应字段，
     // 不会让整份状态失效」）。因此 `openSolution` 里那个『记录已损坏』的分支走不到了，
     // 这里钉住取而代之的口径：脏字段逐个丢弃并回落到安全默认值，方案仍可打开。
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(8),
       state: {
         ...toState({}),
@@ -784,7 +752,7 @@ describe('openSolution', () => {
     expect(workflow.viewState).toBe('entry')
     expect(workflow.chatTab).toBe('requirement')
     expect(workflow.entryMode).toBeNull()
-    expect(workflow.activeJobId).toBeNull()
+    expect((useRunsStore().pointer?.jobId ?? null)).toBeNull()
     expect(workflow.summary).toBeNull()
     expect(solutions.saveError).toBe('')
   })
@@ -801,7 +769,7 @@ describe('openSolution', () => {
     }
 
     // 紧接着打开另一份方案——不先 flush 的话这笔改动会被 applySnapshot 抹掉
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(8),
       state: toState({
         viewState: 'form',
@@ -813,13 +781,13 @@ describe('openSolution', () => {
     })
     await solutions.openSolution(8)
 
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
     expect(solutions.hasPendingSave()).toBe(false)
     expect(solutions.currentId).toBe(8)
   })
 
   it('打开方案本身不触发保存——刚读回来的内容原样存回去纯属白跑', async () => {
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(8),
       state: toState({
         viewState: 'form',
@@ -839,8 +807,8 @@ describe('openSolution', () => {
     await solutions.openSolution(8)
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
-    expect(solutionApi.updateSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
+    expect(fake.solutions.update).not.toHaveBeenCalled()
     expect(solutions.hasPendingSave()).toBe(false)
   })
 })
@@ -851,7 +819,7 @@ describe('openSolution', () => {
 
 describe('startNew 与 flushPendingSave', () => {
   it('startNew 清空内容并把 id 归零，但不删旧方案', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(1)])
+    fake.solutions.list.mockResolvedValue([summary(1)])
     await solutions.loadList()
 
     workflow.chooseEntry('structured')
@@ -870,7 +838,7 @@ describe('startNew 与 flushPendingSave', () => {
     expect(workflow.hasContent).toBe(false)
     // 旧方案仍在列表里——用户的意图是「再写一份」，不是「扔掉上一份」
     expect(solutions.items.map((item) => item.id)).toContain(1)
-    expect(solutionApi.deleteSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.delete).not.toHaveBeenCalled()
   })
 
   it('flushPendingSave 立即落库而不等防抖窗口', async () => {
@@ -886,7 +854,7 @@ describe('startNew 与 flushPendingSave', () => {
     // 还没到防抖时间就 flush
     await solutions.flushPendingSave()
 
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
     expect(solutions.hasPendingSave()).toBe(false)
   })
 })
@@ -920,7 +888,7 @@ describe('列表里的进度（stage）', () => {
 
   /** 最近一次 PUT 的载荷 */
   function lastPayload() {
-    const calls = vi.mocked(solutionApi.updateSolution).mock.calls
+    const calls = fake.solutions.update.mock.calls
     return calls[calls.length - 1]?.[1]
   }
 
@@ -956,13 +924,13 @@ describe('列表里的进度（stage）', () => {
 
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.create).not.toHaveBeenCalled()
   })
 
   it('更新已有方案时原位刷新，不会跳到列表最前', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(5), summary(1)])
+    fake.solutions.list.mockResolvedValue([summary(5), summary(1)])
     await solutions.loadList()
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(1),
       state: toState({
         viewState: 'form',
@@ -987,7 +955,7 @@ describe('列表里的进度（stage）', () => {
     workflow.viewState = 'review-prd'
     await advanceDebounce()
 
-    expect(solutionApi.updateSolution).toHaveBeenCalled()
+    expect(fake.solutions.update).toHaveBeenCalled()
     // 原位刷新：它还在第二位，没有被提到最前（那正是「侧栏自己跳一下」的来源）
     expect(solutions.items.map((item) => item.id)).toEqual([5, 1])
   })
@@ -1008,13 +976,13 @@ describe('内容变更判定（content_changed）', () => {
     workflow.debugPrdText = '# 贴进来的 PRD'
     await advanceDebounce()
 
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
+    fake.solutions.update.mockClear()
   }
 
   /** 最近一次 PUT 的载荷 */
   function sentPayload() {
-    const calls = vi.mocked(solutionApi.updateSolution).mock.calls
+    const calls = fake.solutions.update.mock.calls
     return calls[calls.length - 1]?.[1]
   }
 
@@ -1038,14 +1006,14 @@ describe('内容变更判定（content_changed）', () => {
 
   it('写入产物正文：即使快照一字未动，也会触发保存并报内容变更', async () => {
     await persistOnce()
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    fake.solutions.update.mockClear()
 
     // 生成 / 手改 / 版本操作都走这条信号：正文住在后端表里，快照那条计数看不到它们。
     // 没有这条路径，「生成完 PRD，列表时间还停在填表单那一刻」就会是常态。
     documents.markContentWritten()
     await advanceDebounce()
 
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
     expect(sentPayload()?.content_changed).toBe(true)
   })
 
@@ -1054,7 +1022,7 @@ describe('内容变更判定（content_changed）', () => {
 
     workflow.viewState = 'review-prd'
     await advanceDebounce()
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    fake.solutions.update.mockClear()
 
     workflow.viewState = 'review-api-docs'
     await advanceDebounce()
@@ -1066,11 +1034,11 @@ describe('内容变更判定（content_changed）', () => {
     await persistOnce()
 
     workflow.debugPrdText = '# 关键的一版'
-    vi.mocked(solutionApi.updateSolution).mockRejectedValueOnce(new Error('网络不可用'))
+    fake.solutions.update.mockRejectedValueOnce(new Error('网络不可用'))
     await advanceDebounce()
 
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
+    fake.solutions.update.mockClear()
 
     // 再触发一次保存（模拟下一次变更 / flush）。上一次没写进库，这一次必须**仍然**报
     // 内容变更——否则 `content_updated_at` 就永久丢掉了那次改动，而且是静默的。
@@ -1082,7 +1050,7 @@ describe('内容变更判定（content_changed）', () => {
 
   it('打开方案不报内容变更（读回来的内容不是「刚刚发生」的改动）', async () => {
     await persistOnce()
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(1),
       state: toState({
         viewState: 'review-prd',
@@ -1100,7 +1068,7 @@ describe('内容变更判定（content_changed）', () => {
     })
 
     expect(await solutions.openSolution(1)).toBe(true)
-    vi.mocked(solutionApi.updateSolution).mockClear()
+    fake.solutions.update.mockClear()
 
     // 打开本身不该保存（`restoreTick` 那条守卫）；再切一次阶段触发保存，
     // 这一次必须报「不是内容变更」——否则读完一份旧方案，它的内容时间会被顶到现在，

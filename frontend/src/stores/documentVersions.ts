@@ -23,13 +23,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import {
-  checkpointDocument,
-  deleteVersion,
-  fetchVersion,
-  fetchVersions,
-  restoreVersion,
-} from '@/services/documentService'
+import { backend } from '@/services/backend'
 import { useDocumentsStore } from '@/stores/documents'
 import type { DocumentKind, DocumentVersionDetail, DocumentVersionSummary } from '@/types'
 
@@ -92,7 +86,7 @@ export const useDocumentVersionsStore = defineStore('documentVersions', () => {
     loading.value = true
     error.value = ''
     try {
-      const list = await fetchVersions(id, kind)
+      const list = await backend().documents.fetchVersions(id, kind)
       if (token !== loadToken) return
       versionsByKind.value[kind] = list
     } catch (e) {
@@ -117,7 +111,7 @@ export const useDocumentVersionsStore = defineStore('documentVersions', () => {
     previewError.value = ''
     previewDetail.value = null
     try {
-      const detail = await fetchVersion(id, kind, versionId)
+      const detail = await backend().documents.fetchVersion(id, kind, versionId)
       if (token !== previewToken) return
       previewDetail.value = detail
     } catch (e) {
@@ -173,14 +167,14 @@ export const useDocumentVersionsStore = defineStore('documentVersions', () => {
   async function checkpoint(kind: DocumentKind, content: string, note = ''): Promise<boolean> {
     const id = documents.solutionId
     if (id === null) return false
-    return runMutation(id, kind, () => checkpointDocument(id, kind, content, note))
+    return runMutation(id, kind, () => backend().documents.checkpoint(id, kind, content, note))
   }
 
   /** 把某个历史版本恢复为当前版本（后端实现为「追加一条新版本」） */
   async function restore(kind: DocumentKind, versionId: number): Promise<boolean> {
     const id = documents.solutionId
     if (id === null) return false
-    return runMutation(id, kind, () => restoreVersion(id, kind, versionId))
+    return runMutation(id, kind, () => backend().documents.restore(id, kind, versionId))
   }
 
   /**
@@ -197,7 +191,7 @@ export const useDocumentVersionsStore = defineStore('documentVersions', () => {
     if (id === null) return false
     error.value = ''
     try {
-      await deleteVersion(id, kind, versionId)
+      await backend().documents.deleteVersion(id, kind, versionId)
     } catch (e) {
       error.value = e instanceof Error ? e.message : '删除版本失败'
       return false
