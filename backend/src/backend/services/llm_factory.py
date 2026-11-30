@@ -634,3 +634,25 @@ def get_llm(
         raise ValueError(f"不支持的 LLM 协议：{spec.protocol}")
 
     return builder(spec, api_key=api_key, temperature=temperature, timeout=timeout)
+
+
+# 按 max_tokens 分槽的全局配置指纹缓存（票 #109：收拢 DocumentService / ConversationService /
+# summary_sync 三处重复缓存）：指纹一变立即重建，热切供应商 / 模型 / 输出上限即时生效。
+_LLM_CACHE: dict[int, tuple[tuple[str, str, str, int], StreamingChatModel]] = {}
+
+
+def get_cached_llm(*, max_tokens: int | None = None) -> StreamingChatModel:
+    """按配置指纹复用 LLM 实例；指纹变化时自动重建（统一全仓指纹缓存入口）。"""
+    slot = int(max_tokens or 0)
+    key = config_fingerprint(max_tokens)
+    cached = _LLM_CACHE.get(slot)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    instance = get_llm(max_tokens=max_tokens) if max_tokens is not None else get_llm()
+    _LLM_CACHE[slot] = (key, instance)
+    return instance
+
+
+def clear_llm_cache() -> None:
+    """清空指纹缓存（测试夹具与显式刷新用）。"""
+    _LLM_CACHE.clear()

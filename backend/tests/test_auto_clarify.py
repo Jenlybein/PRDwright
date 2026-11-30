@@ -37,7 +37,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-    monkeypatch.setattr(document_service, "get_llm", _boom)
     yield
 
 
@@ -169,11 +168,12 @@ def test_auto_clarify_writes_the_body_and_recomputes_pending(client, monkeypatch
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.commit_generated(
+    document_store.write_document(
         uid,
         solution_id,
         "prd",
         _ORIGINAL_PRD,
+        mode="append",
         pending_items=list(_ITEMS),
     )
 
@@ -257,9 +257,9 @@ def test_auto_clarify_does_not_invalidate_downstream(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", _ORIGINAL_PRD)
-    document_store.save_document(uid, solution_id, "api_docs", "# 接口文档")
-    document_store.save_document(uid, solution_id, "prompts", "# 提示词")
+    document_store.write_document(uid, solution_id, "prd", _ORIGINAL_PRD, mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 接口文档", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 提示词", mode="manual")
 
     _fake_service(monkeypatch, ScriptedLLM([_DECIDED_PRD]))
     _run_job(

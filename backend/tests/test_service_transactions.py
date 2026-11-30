@@ -2,7 +2,7 @@
 
 三条用例分别钉住一处「以前是两次提交、现在必须同生共死」的地方：
 
-1. `document_store.commit_generated`：版本行写了一半就失败 → **一行都不落**；
+1. `document_store.write_document`：版本行写了一半就失败 → **一行都不落**；
 2. `auth_service` 的登录失败计数：上层抛 `AuthError` 之前账必须已经落定
    （否则攻击者永远攒不到阈值）；
 3. `job_service.delete_solution_and_cancel_jobs`：删方案与取消任务在一个事务里
@@ -57,7 +57,7 @@ def test_commit_generated_leaves_nothing_when_it_fails_midway(client, monkeypatc
     monkeypatch.setattr(DocumentRepository, "append_version", append_then_fail)
 
     with pytest.raises(RuntimeError):
-        document_store.commit_generated(owner, solution_id, "prd", "# 半截正文")
+        document_store.write_document(owner, solution_id, "prd", "# 半截正文", mode="append")
 
     # 重开 session 直接数行：版本、文档都不该留下任何东西
     with session_scope() as session:
@@ -160,7 +160,7 @@ def test_service_writes_are_visible_from_a_new_session(client):
     created = solution_service.create_solution(owner, "看得见吗", "chat", "draft")
     solution_id = int(created["id"])
 
-    document_store.commit_generated(owner, solution_id, "prd", "# 正文")
+    document_store.write_document(owner, solution_id, "prd", "# 正文", mode="append")
 
     with session_scope() as session:
         assert SolutionRepository(session).get(owner, solution_id) is not None

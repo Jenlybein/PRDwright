@@ -134,7 +134,7 @@ def test_document_item_keeps_its_shape(client):
     # 先真的写一份正文（走服务层，与生成收尾同一条路），否则「没有文档」会被跳过，
     # 而这条判据要守的恰恰是「有正文时前端拿到什么」。
     owner = int(users.get_by_username("alice")["id"])  # type: ignore[index]
-    document_store.commit_generated(owner, solution_id, "prd", "# 正文", pending_items=[])
+    document_store.write_document(owner, solution_id, "prd", "# 正文", mode="append", pending_items=[])
 
     response = client.get(f"/api/solutions/{solution_id}/documents")
     assert response.status_code == 200, response.text

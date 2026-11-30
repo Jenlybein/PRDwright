@@ -21,7 +21,7 @@
   - `manual`：**用户手改**。就地改当前版本正文，`pending_items` 与 `last_run_summary`
     原样保留——清单是模型产出的元数据，用户改几个字不构成「清单过期」。
 - `checkpoint` / `restore` 是 `write_document(mode="append")` 的薄封装；
-  `commit_generated` / `save_document` 同理（保留旧形状给非收尾调用方）。
+  历史上的 `save_document` / `commit_generated` 过渡包装已在 #109 退场。
 - `commit_review`：**重新审核**的收尾。只更新当前版本的 `review` 列，
   不追加版本、不改正文、不动清单与回执（ADR 0002 第 2 条）。它不是「写正文」，
   但可以写进调用方的事务（收尾把结论与任务终态 / 账本收在同一个事务里）。
@@ -325,8 +325,6 @@ def _write_document_in(
             source=version_source,
             note=note,
             metadata=metadata_json,
-            # 下游不再删除：上游换版后下游保留，由读取侧的 `stale` 提示用户。
-            invalidate=(),
         )
         if version is None:
             return DocumentWriteResult(outcome="missing")
@@ -351,75 +349,6 @@ def _write_document_in(
     return DocumentWriteResult(
         outcome="ok", document=_read_document(session, owner_id, solution_id, kind)
     )
-
-
-def save_document(
-    owner_id: int,
-    solution_id: int,
-    kind: str,
-    content: str,
-    *,
-    expected_version_no: int | None = None,
-    session: Any | None = None,
-) -> dict[str, Any] | None:
-    """保存用户手改后的正文（就地改当前版本），返回更新后的文档；方案不可见时返回 None。
-
-    薄封装：写入实现只有 `write_document` 一份。需要分辨「版本冲突」的调用方
-    （保存路由）直接用 `write_document` 拿机器判据；这里保持既有的 `dict | None` 形状。
-    """
-    result = write_document(
-        owner_id,
-        solution_id,
-        kind,
-        content,
-        mode="manual",
-        expected_version_no=expected_version_no,
-        session=session,
-    )
-    return result.document
-
-
-def commit_generated(
-    owner_id: int,
-    solution_id: int,
-    kind: str,
-    content: str,
-    *,
-    pending_items: list[dict[str, Any]] | None = None,
-    run_summary: dict[str, Any] | None = None,
-    review: dict[str, Any] | None = None,
-    review_failed_at: str | None = None,
-    partial: bool = False,
-    append_version: bool = True,
-    source: str | None = None,
-    metadata: dict[str, Any] | None = None,
-    expected_version_no: int | None = None,
-    session: Any | None = None,
-) -> dict[str, Any] | None:
-    """生成（或改写）收尾落稿：正文 + 待确认清单 + 用量回执一同写入。
-
-    薄封装：`append_version=True` → `write_document(mode="append")`；
-    `False` → `write_document(mode="replace")`。**写入实现只有一份**，收尾（`_finalize`）
-    直接调 `write_document` 并把它放进自己的事务里（本封装保留给非收尾调用方与既有用例）。
-    """
-    result = write_document(
-        owner_id,
-        solution_id,
-        kind,
-        content,
-        mode="append" if append_version else "replace",
-        expected_version_no=expected_version_no,
-        pending_items=pending_items,
-        run_summary=run_summary,
-        review=review,
-        review_failed_at=review_failed_at,
-        partial=partial,
-        source=source,
-        metadata=metadata,
-        session=session,
-    )
-    return result.document
-
 
 
 # ---------------------------------------------------------------------------

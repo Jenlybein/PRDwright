@@ -19,20 +19,16 @@ import json
 
 import pytest
 
-from backend.services import document_service
+from backend.services import summary_sync
 from fakes import ScriptedLLM
 
 
 @pytest.fixture
 def use_llm(monkeypatch):
-    """把文档服务换成注入了脚本模型的实例（惰性 property 打补丁打不到，要换实例）。"""
+    """为 `summary_sync` 注入离线脚本模型。"""
 
     def _install(chunks: list[str]):
-        monkeypatch.setattr(
-            document_service,
-            "get_service",
-            lambda: document_service.DocumentService(llm=ScriptedLLM(chunks)),
-        )
+        monkeypatch.setattr(summary_sync, "get_cached_llm", lambda **_kwargs: ScriptedLLM(chunks))
 
     return _install
 
@@ -45,7 +41,7 @@ def test_summary_sync_returns_merged_summary(use_llm):
     import asyncio
 
     updated = asyncio.run(
-        document_service.sync_summary_from_conversation(
+        summary_sync.sync_summary_from_conversation(
             summary=summary,
             history=[{"role": "user", "content": "它要解决的问题是：脑子里有想法但说不清。"}],
         )
@@ -64,7 +60,7 @@ def test_summary_sync_keeps_original_when_model_returns_garbage(use_llm):
     import asyncio
 
     updated = asyncio.run(
-        document_service.sync_summary_from_conversation(summary=summary, history=None)
+        summary_sync.sync_summary_from_conversation(summary=summary, history=None)
     )
 
     assert updated == before
@@ -98,7 +94,7 @@ def test_prompts_treat_structured_answers_as_explicit_input():
 
 def test_merge_accepts_new_feature_item_from_conversation():
     """合并不掐掉用户新提的功能项（否则「并进 mvp_features」只是句空话）。"""
-    from backend.services.document_service import _merge_summary
+    from backend.services.summary_sync import merge_summary
 
     original = {
         "product_name": "PRDwright",
@@ -114,7 +110,7 @@ def test_merge_accepts_new_feature_item_from_conversation():
         ],
     }
 
-    merged = _merge_summary(original, candidate)
+    merged = merge_summary(original, candidate)
 
     assert merged["platform"] == "Web + 需登录 + 云端保存"
     names = [item["name"] for item in merged["mvp_features"]]

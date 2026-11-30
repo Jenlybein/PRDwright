@@ -366,7 +366,7 @@ def test_load_skill_artifacts_returns_all_declared_resources(temp_skills_root) -
     artifacts = load_skill_artifacts("api_docs")
 
     assert artifacts is not None
-    assert set(artifacts) == {"api_specs"}
+    assert set(artifacts) == {"overview", "api_specs"}
     assert "初始内容：references/api-specs.md" in artifacts["api_specs"]
 
 
@@ -417,11 +417,11 @@ def test_repo_api_docs_and_prompts_skills_are_registered_and_loadable(monkeypatc
     prompts_artifacts = load_skill_artifacts("prompts")
 
     assert api_artifacts is not None
-    assert set(api_artifacts) == set(api_manifest.artifacts)
+    assert set(api_artifacts) == set(api_manifest.artifacts) | {"overview"}
     assert all(content.strip() for content in api_artifacts.values())
 
     assert prompts_artifacts is not None
-    assert set(prompts_artifacts) == set(prompts_manifest.artifacts)
+    assert set(prompts_artifacts) == set(prompts_manifest.artifacts) | {"overview"}
     assert all(content.strip() for content in prompts_artifacts.values())
 
 

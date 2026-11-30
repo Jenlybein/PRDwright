@@ -40,7 +40,6 @@ from backend.core.digest import content_fingerprint
 from backend.core.engine import session_scope
 from backend.core.errors import ErrorCode
 from backend.core.request_context import current_request_id
-from backend.repositories.chat_session_repo import ChatSessionRepository
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.repositories.generation_job_repo import (
     STATUS_CANCELLED,
@@ -518,15 +517,6 @@ def _write_chat_turn(runtime: JobRuntime) -> None:
                 tool_calls=tool_calls,
                 interrupted=bool(runtime.chat_interrupted),
             )
-            # 会话 id 随收尾落库：下一轮续聊直接命中内存记录，省一次历史重放。
-            # 它只是加速器——命中不了会自动降级，丢了也不影响正确性。
-            if runtime.chat_conversation_id:
-                ChatSessionRepository(session).set(
-                    runtime.owner_id,
-                    runtime.solution_id,
-                    runtime.chat_stage,
-                    runtime.chat_conversation_id,
-                )
     except Exception:  # noqa: BLE001 - 落库失败不该让已经成功的一轮变成失败
         logger.exception(
             "写入对话轮次失败",

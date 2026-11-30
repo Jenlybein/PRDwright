@@ -828,11 +828,11 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | **#105** | T1 | 文档规格深模块 + 全管线共享 KV 缓存前缀 + 澄清归档 + 缓存计量底座 | 已实现 |
 | **#106** | T6 | 管理端跨端契约守卫、现网双 Bug 修复、本地时间统一与后台单事务 | 已实现 |
 | **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 已实现 |
-| **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 待开始 |
+| **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 已实现 |
 | **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 待开始 |
 | **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 阻塞于 #110 |
 | **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 待开始 |
-| **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 阻塞于 #109 |
+| **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 待开始 |
 
 ### 16.2 本票 #105（T1）范围与验收
 
@@ -868,5 +868,15 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 新增行为用例：`backend/tests/test_job_lifecycle_and_stream.py`（6 条，全经公开任务单接缝验证：30 条短增量在线订阅下合并写不击穿、`rows == 0` 绝不污染内存、`REQUEST_CANCEL` 同步置内存 `cancelling` 并阻止 `SUPERSEDE`、`unit_of_work()` 提交自动结算/回滚不结算、`cancel(..., force=True)` 替代 `admin_service._force_cancel`、内存与 DB 兜底快照通过 `open_stream` 键集合逐字一致且 5 个旧碎片文件与 `cursor_of` 已删除）。
    - 同步清理 24 份测试导入至 `job_stream` / `job_state`，为 3 条原依赖未合并写竞态的流式测试补上门闩同步。
    - 后端全量离线回归：`cd backend && uv run pytest -q` → **1546 passed / 0 failed / 0 skipped**（实测基线 1546 条 = 原 1540 + 本票新增 6 条；`test_closeout_docs.py` 与 `test_no_internal_positioning.py` 全绿）。
+
+### 16.5 本票 #109（T5）范围与验收
+
+1. **三层提示词分工与 `SKILL.md` 运行时注入**：`skill_registry` 统一加载 `SKILL.md`（键 `overview`）并校验完整性；改写三份 `SKILL.md` 为模型总纲，删除未使用的 `review-report.md`、`prd-template.md`/`writing-rules.md` 矛盾附录与 `prompts-guide.md` Python 占位符/四层花括号（零 `.format()`）；`prompts.py` 收为共用规则 + 信封；以三层防重守卫替代 160 行脆性中文子串断言。
+2. **`document_service` 减负与共享原语收口**：拆出 `backend/src/backend/services/summary_sync.py`；修复与修复后重审迁入 `document_review.py` 并删 `review_whole_document`；`stream_reply.py` 抽唯一待确认块过滤流（修 4 处漏 flush）；`llm_factory.get_cached_llm` 统一指纹缓存；删 10 个同名模块包装、`generate_prd_stream`、`_load_template`、`_review_llm_injected`、`document_store.{save_document,commit_generated}`、`document_repo.{update,replace}_current_version`、`append_version(invalidate=)`。
+3. **无状态对话与单通道收口**：删 `/api/conversation/{start,continue}-stream` 路由与请求模型并加 OpenAPI 反向守卫；统一 `question_config.json` 读取点；`ConversationService` 去内存 `_conversations`、去 `SESSION_NOT_FOUND` 重试与运行期 `ChatSessionRepository` 读写。
+4. **复测与收口**：
+   - 新增行为与契约守卫：`backend/tests/test_prompt_three_tier_and_slim_pipeline.py`（6 条，覆盖 `SKILL.md` 运行时注入与防重边界、`prompts-guide.md` 零 `.format()` 与无四层花括号、`document_service` 减负与死入口清理、`stream_reply` 过滤原语在异常/错误事件下必刷尾、`ConversationService` 无状态与旧路由 OpenAPI 反向守卫、三套技能包缺失 `SKILL.md` 必降级）。
+   - 同步清理与迁移：移除 `test_conversation_prompt.py` / `test_conversation_tool_result.py` / `test_conversation_asks_stream.py` 中旧直连路由与内存会话用例（改为走任务通道 / `POST /api/jobs` 同步校验 `profile_key`），迁移 10 份测试退出 `document_store.{save_document,commit_generated}`，迁移 18 份测试从 `document_service.get_llm` 改打 `llm_factory.get_llm` 并在 `conftest.py` 重置指纹缓存。
+   - 后端全量离线回归：`cd backend && uv run pytest -q` → **1538 passed / 0 failed / 0 skipped**（实测基线 1538 条 = 原 1546 + 本票新增 6 - 14 退役旧直连路由/死方法用例；`test_closeout_docs.py` 全绿）。
 
 

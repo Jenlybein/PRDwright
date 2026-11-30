@@ -145,20 +145,18 @@ def test_job_service_public_surface_exposes_only_actions() -> None:
         assert callable(getattr(module, name)), f"公开动作 {name} 不可调用"
 
 
-# 四条旧的非任务生成通道（#61 退役）。它们的**服务方法**仍被对应的生成任务复用，
-# 死的是「路由 + 请求模型 + 前端封装」这一层：还挂在那里就等于同一条生成能力
-# 有第二个入口，而 C-R3「输入只来自服务端」不该靠调用方自觉。
+# 旧的非任务直连通道（#61 退役 4 条文档生成路由，#109 退役 2 条对话流路由）。
 _RETIRED_GENERATION_ROUTES = (
     "/api/conversation/generate-prd-stream",
     "/api/conversation/generate-prd-from-summary-stream",
     "/api/conversation/generate-api-docs-stream",
     "/api/conversation/generate-prompts-stream",
+    "/api/conversation/start-stream",
+    "/api/conversation/continue-stream",
 )
 
-# 退役后必须**还在**的服务入口：`_build_event_stream` 直接调，`prd` 任务另有
-# 「分章节降级为整篇」的兜底调用。删路由不等于删能力（约束：不删业务服务方法）。
+# 退役后必须**还在**的服务入口（住在 `DocumentService` 上，由 `_build_event_stream` 经 `get_service()` 调用）。
 _SURVIVING_GENERATION_METHODS = (
-    "generate_prd_stream",
     "generate_prd_from_summary_stream",
     "generate_api_docs_stream",
     "generate_prompts_stream",
@@ -191,8 +189,9 @@ def test_generation_service_methods_survive_route_retirement() -> None:
     """
     from backend.services import document_service
 
+    svc = document_service.get_service()
     missing = [
-        name for name in _SURVIVING_GENERATION_METHODS if not callable(getattr(document_service, name, None))
+        name for name in _SURVIVING_GENERATION_METHODS if not callable(getattr(svc, name, None))
     ]
     assert missing == [], f"退役误伤了服务方法（生成任务会当场跑不起来）：{missing}"
 

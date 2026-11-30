@@ -256,10 +256,15 @@ def test_the_five_write_paths_share_one_entry(alice, monkeypatch):
 
     solution_id = _create_solution_via_service(alice)
 
-    document_store.save_document(alice, solution_id, "prd", "# 手改")
-    document_store.commit_generated(alice, solution_id, "prd", "# 整篇生成")
-    document_store.commit_generated(
-        alice, solution_id, "prd", "# 就地改写", append_version=False, source="optimize"
+    document_store.write_document(alice, solution_id, "prd", "# 手改", mode="manual")
+    document_store.write_document(alice, solution_id, "prd", "# 整篇生成", mode="append")
+    document_store.write_document(
+        alice,
+        solution_id,
+        "prd",
+        "# 就地改写",
+        mode="replace",
+        source="optimize",
     )
     document_store.checkpoint(alice, solution_id, "prd", "# 存为新版本", "定稿")
     first_version_id = document_store.list_versions(alice, solution_id, "prd")[-1]["version_id"]

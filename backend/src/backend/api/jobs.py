@@ -116,6 +116,10 @@ def _validate_payload(payload: schemas.JobCreateRequest) -> None:
             payload.content.strip() or payload.tool_result is not None
         ):
             raise AppError(ErrorCode.INVALID_REQUEST, "续聊需要提供 content 或 tool_result")
+        if payload.profile_key:
+            from backend.services import conversation_service
+
+            conversation_service.check_profile_key(payload.profile_key)
 
 
 def _build_request(payload: schemas.JobCreateRequest) -> dict[str, Any]:

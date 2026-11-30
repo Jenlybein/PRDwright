@@ -56,8 +56,22 @@ logger = logging.getLogger(__name__)
 # 技能根目录的环境变量名（部署时后端与 skills 目录可能不在同一棵目录树里）
 SKILLS_DIR_ENV = "PRDWRIGHT_SKILLS_DIR"
 
-# 技能包的自述文件名
+# 技能包的自述文件名与入口总纲文件名（运行时一并注入部署级前缀，键为 `overview`）
 MANIFEST_NAME = "skill.yaml"
+DEFAULT_ENTRY_NAME = "SKILL.md"
+OVERVIEW_KEY = "overview"
+
+
+def _strip_frontmatter(text: str) -> str:
+    """剥离 Markdown 顶部 YAML frontmatter，保留给模型阅读的总纲正文。"""
+    stripped = text.lstrip("\ufeff")
+    if not stripped.startswith("---"):
+        return text.strip()
+    lines = stripped.splitlines()
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            return "\n".join(lines[idx + 1 :]).strip()
+    return text.strip()
 
 
 class SkillManifestError(Exception):
@@ -77,9 +91,12 @@ class SkillManifest:
     applies_to: tuple[str, ...]
     artifacts: dict[str, str]
     root: Path
+    entry: str = DEFAULT_ENTRY_NAME
 
     def artifact_path(self, key: str) -> Path:
         """按语义键取资源的绝对路径。"""
+        if key == OVERVIEW_KEY:
+            return self.root / self.entry
         return self.root / self.artifacts[key]
 
 
@@ -261,6 +278,7 @@ def _parse_manifest(raw: str, dir_name: str, root: Path) -> SkillManifest:
             extra={"event": "skill.name_mismatch", "declared": declared_name, "directory": dir_name},
         )
 
+    entry = str(data.get("entry") or "").strip() or DEFAULT_ENTRY_NAME
     return SkillManifest(
         name=name,
         version=str(data.get("version") or "").strip() or "unknown",
@@ -269,6 +287,7 @@ def _parse_manifest(raw: str, dir_name: str, root: Path) -> SkillManifest:
         ),
         artifacts=artifacts,
         root=root,
+        entry=entry,
     )
 
 
@@ -359,16 +378,17 @@ def scan_skills() -> tuple[list[SkillManifest], list[SkillProblem]]:
 
 
 def missing_artifacts(manifest: SkillManifest) -> list[str]:
-    """该技能包当前读不到的必需资源（齐全时为空列表）。
-
-    只看「文件在不在」，不读内容：读内容是加载阶段的事，混在一起会让启动自检变重，
-    也让「缺失」和「损坏」两种问题分不清。
-    """
-    return [
-        relative_path
-        for relative_path in manifest.artifacts.values()
-        if not (manifest.root / relative_path).is_file()
-    ]
+    """该技能包当前读不到的必需资源（含入口 `SKILL.md` 与 `references` 列表，齐全时为空）。"""
+    required = [manifest.entry, *manifest.artifacts.values()]
+    missing: list[str] = []
+    seen: set[str] = set()
+    for relative_path in required:
+        if relative_path in seen:
+            continue
+        seen.add(relative_path)
+        if not (manifest.root / relative_path).is_file():
+            missing.append(relative_path)
+    return missing
 
 
 def audit_skills() -> tuple[list[SkillManifest], list[SkillProblem]]:
@@ -465,9 +485,12 @@ def load_skill_artifacts(kind: str) -> dict[str, str] | None:
         )
         return None
 
-    return {
-        key: read_text_cached(manifest.artifact_path(key)) for key in manifest.artifacts
+    loaded: dict[str, str] = {
+        OVERVIEW_KEY: _strip_frontmatter(read_text_cached(manifest.root / manifest.entry))
     }
+    for key in manifest.artifacts:
+        loaded[key] = read_text_cached(manifest.artifact_path(key))
+    return loaded
 
 
 # ---------------------------------------------------------------------------
@@ -476,16 +499,11 @@ def load_skill_artifacts(kind: str) -> dict[str, str] | None:
 
 
 def skill_fingerprint(manifest: SkillManifest) -> str:
-    """资源内容合成的整体指纹：`sha256(版本 + 各资源的路径与内容)[:12]`。
-
-    改一个字即变，所以它也是「人工维护模板版本号」的自动化替代——不必依赖谁记得改版本。
-    `key` 排序后参与摘要，保证同一份内容得到的指纹稳定。
-
-    Raises:
-        FileNotFoundError: 任一资源缺失时抛出（调用方请先做 `missing_artifacts`）。
-    """
+    """资源内容合成的整体指纹：`sha256(版本 + SKILL.md + 各资源的路径与内容)[:12]`。"""
     digest = hashlib.sha256()
     digest.update(manifest.version.encode("utf-8"))
+    digest.update(manifest.entry.encode("utf-8"))
+    digest.update(read_text_cached(manifest.root / manifest.entry).encode("utf-8"))
     for key in sorted(manifest.artifacts):
         digest.update(manifest.artifacts[key].encode("utf-8"))
         digest.update(read_text_cached(manifest.artifact_path(key)).encode("utf-8"))

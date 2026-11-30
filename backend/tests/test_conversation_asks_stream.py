@@ -243,26 +243,34 @@ def test_split_tool_call_stream_still_yields_asks() -> None:
 
 
 def test_persisted_history_is_clean_prose() -> None:
-    """写回会话历史的是**干净正文**：工具参数不混进正文，正文也不该丢。
-
-    这条用「第二轮请求实际发出去的 messages」来断言——只检查 `record` 的内部字段
-    证不了「模型真的看到的是干净正文」，而这里证的正是后者。
-    """
+    """无状态续聊传回的助手回复是**干净正文**：工具参数不混进正文，正文也不该丢。"""
     llm = _ScriptedLLM(_PROSE, _tool_chunks(_ASKS))
     service = ConversationService(llm=llm)
 
-    started = _drain(service.start_conversation_stream(form_data={"product_name": "周报助手"}))
-    conversation_id = str(started[0].data["conversation_id"])
+    opening: list[str] = []
+    started = _drain(
+        service.start_conversation_stream(
+            form_data={"product_name": "周报助手"},
+            on_opening=opening.append,
+        )
+    )
+    done = next(ev for ev in started if ev.type == "done")
+    history = [
+        {"role": "system", "content": opening[0]},
+        {
+            "role": "assistant",
+            "content": done.data["reply"],
+            "tool_calls": done.data.get("tool_calls") or [],
+        },
+    ]
 
     _drain(
         service.continue_conversation_stream(
             user_message="先做在线吧。",
-            conversation_id=conversation_id,
+            history=history,
         )
     )
 
-    # 只看**历史**那部分（助手回过的内容）。系统提示词里本来就会讲工具用法——那是给模型的
-    # 指令，不算污染；要守的是「模型产出的正文别混进工具参数」。
     sent = [message for message in llm.calls[1] if isinstance(message, AIMessage)]
     assert sent, "第二轮请求里应当带着上一轮的助手回复"
     history_text = "".join(str(message.content) for message in sent)

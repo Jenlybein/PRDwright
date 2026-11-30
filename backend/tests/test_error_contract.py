@@ -143,32 +143,34 @@ def test_validation_error_keeps_list_detail(client):
     assert "loc" in body["detail"][0]
 
 
-def test_expired_conversation_stream_carries_code(client):
-    """会话失效时，SSE 流里的 `error` 事件必须带 `code`。
+def test_sse_error_event_carries_code(client):
+    """SSE 流里的 `error` 事件必须在顶层 JSON 序列化出 `code` 字段。"""
+    import asyncio
 
-    这条路径是本次改造的**起因**：错误发生在 HTTP 200 的流内，前端拿不到状态码，
-    只能靠事件里的 `code` 判断要不要降级重试。因此这里直接读流文本，
-    断言顶层真有 `code` 字段——而不是只测 `StreamEvent` 这个数据类（那测不到
-    「流有没有真的把它序列化出去」）。
-    """
-    register(client)
-    response = client.post(
-        "/api/conversation/continue-stream",
-        json={"conversation_id": "ghost-conversation", "content": "继续聊"},
-    )
+    from backend.api.sse import make_sse_generator
+    from backend.core.contracts import StreamEvent
 
-    assert response.status_code == 200, "会话失效返回的是 HTTP 200 的流，错不体现在状态码上"
+    async def _source():
+        yield StreamEvent(
+            type="error",
+            content="会话不存在或已过期",
+            data={},
+            code=ErrorCode.SESSION_NOT_FOUND.value,
+        )
 
+    async def _collect():
+        return [chunk async for chunk in make_sse_generator(_source())]
+
+    raw_text = "".join(asyncio.run(_collect()))
     events = [
         json.loads(line.removeprefix("data:").strip())
-        for line in response.text.splitlines()
+        for line in raw_text.splitlines()
         if line.startswith("data:") and line.strip() != "data: [DONE]"
     ]
     error_events = [event for event in events if event.get("type") == "error"]
 
     assert len(error_events) == 1, f"期望恰好一个 error 事件，实际 {events}"
     assert error_events[0]["code"] == ErrorCode.SESSION_NOT_FOUND.value
-    # 文案照旧给人和日志看，但它不是判据——这里不比对它的内容
     assert error_events[0]["content"]
 
 

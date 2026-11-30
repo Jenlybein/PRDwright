@@ -48,7 +48,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-    monkeypatch.setattr(document_service, "get_llm", _boom)
 
 
 @pytest.fixture(autouse=True)

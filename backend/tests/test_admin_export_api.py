@@ -89,8 +89,8 @@ def _seed_alice(client) -> tuple[int, int]:
     register(client, "alice")
     solution_id = _new_solution(client, "支付方案")
     owner_id = _user_id("alice")
-    document_store.commit_generated(owner_id, solution_id, "prd", "# 支付 PRD\n\n正文内容")
-    document_store.commit_generated(owner_id, solution_id, "prompts", "第一步：建表")
+    document_store.write_document(owner_id, solution_id, "prd", "# 支付 PRD\n\n正文内容", mode="append")
+    document_store.write_document(owner_id, solution_id, "prompts", "第一步：建表", mode="append")
     _create_turn(
         owner_id, solution_id, stage="chat", role="user", content="这个方案要不要支持退款？"
     )
@@ -164,8 +164,8 @@ def test_export_sanitizes_user_supplied_titles(client) -> None:
     # 标题同时含穿越序列、路径分隔符与控制字符
     evil = _new_solution(client, "../../etc/passwd")
     messy = _new_solution(client, "a/b\\c:d*e?f")
-    document_store.commit_generated(owner_id, evil, "prd", "# 恶意标题")
-    document_store.commit_generated(owner_id, messy, "prd", "# 奇怪标题")
+    document_store.write_document(owner_id, evil, "prd", "# 恶意标题", mode="append")
+    document_store.write_document(owner_id, messy, "prd", "# 奇怪标题", mode="append")
     _as_admin(client)
 
     files = _unzip(client.get(f"/api/admin/users/{owner_id}/export").content)
@@ -326,8 +326,12 @@ def test_export_over_the_size_limit_is_413(client, monkeypatch) -> None:
     # hex 之后是 128KB 文本，会被拦在写入那一刻。降到 20KB（hex 后 40KB）——
     # 导出闸门已被 monkeypatch 压到 4KB，这个体积仍然足以触发，
     # 而随机 hex 的压缩率接近 1 这一点没有变。
-    document_store.commit_generated(
-        owner_id, solution_id, "prd", "# 大 PRD\n\n" + os.urandom(20 * 1024).hex()
+    document_store.write_document(
+        owner_id,
+        solution_id,
+        "prd",
+        "# 大 PRD\n\n" + os.urandom(20 * 1024).hex(),
+        mode="append",
     )
     _as_admin(client)
 

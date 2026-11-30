@@ -10,33 +10,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 # ============================================================================
-# 会话（conversation）
+# 工具结果回灌与聊天消息（摘要回填 / 对话轮次共用）
 # ============================================================================
-
-
-class ConversationCreateRequest(BaseModel):
-    """创建会话请求。
-
-    不接受任何提示词参数：人设与首轮开场白由后端的对话档案决定
-    （见 `services/prompts.py`），前端只能**点名场景**，不能自带提示词。
-    """
-
-    title: str = Field(default="", description="会话标题，留空则由服务层自动生成")
-    answers: dict[str, Any] = Field(
-        default_factory=dict,
-        description=(
-            "提交上来的数据。`clarification` 档案用问卷答案（key 为 QuestionConfig.name）；"
-            "`doc-clarification` 档案用 document（文档正文）与 pending_items（待确认清单文本）"
-        ),
-    )
-    profile_key: str = Field(
-        default="",
-        description=(
-            "对话档案标识（如 `doc-clarification`）；留空取默认档案“需求澄清”。"
-            "只认注册表里登记过的名字，未知取值直接 400——不静默回退，"
-            "否则「点名了 A 场景、实际跑的是 B 场景」既没报错也没日志"
-        ),
-    )
 
 
 class ClarificationAnswerItem(BaseModel):
@@ -81,42 +56,6 @@ class MessageItem(BaseModel):
         default=None, description="tool 消息携带的结构化答案（有它时正文由它重新组装）"
     )
 
-
-class ConversationContinueRequest(BaseModel):
-    """接续对话请求。会话 ID 与历史至少提供一种。
-
-    同样不接受提示词参数：人设由会话记录里的档案标识实时解析，前端不需要（也无法）
-    重新下发。`profile_key` 也不是提示词，只是「点名场景」——服务重启后会话记录已丢失
-    （无状态模式），没有它就只能回退默认档案，于是「文档澄清」会在中途悄悄变回「需求澄清」。
-
-    `tool_result` 是结构化选择题的**作答回灌**：带上它时本轮不再投喂普通用户消息，
-    改为向提问那次工具调用回一条 `ToolMessage`（对齐 Claude Code / Codex 的做法）。
-    `content` 仍保留——它是给人看的展示文本（前端气泡）。
-    """
-
-    conversation_id: str = Field(
-        default="",
-        description="会话 ID；留空则由前端回传 history 走无状态模式",
-    )
-    content: str = Field(min_length=1, description="本轮用户输入的消息内容")
-    history: list[MessageItem] = Field(
-        default_factory=list,
-        description="前端回传的历史消息；传入时优先于服务端保存的历史",
-    )
-    profile_key: str = Field(
-        default="",
-        description=(
-            "会话记录缺失（服务重启 / 无状态模式）时用于解析人设的档案标识；"
-            "有会话记录时以记录里的档案为准"
-        ),
-    )
-    tool_result: ToolResultPayload | None = Field(
-        default=None,
-        description=(
-            "结构化选择题的作答回灌。带上时本轮按工具结果回灌（ToolMessage），"
-            "不重复投喂普通用户消息；`content` 仍保留作为展示文本"
-        ),
-    )
 
 # ============================================================================
 # 结构化摘要回填（对话 → 摘要）

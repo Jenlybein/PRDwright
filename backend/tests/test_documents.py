@@ -159,11 +159,12 @@ def test_save_document_keeps_pending_items_and_run_summary(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
     item = {"id": "features-1", "question": "MVP 功能清单是否需要调整？"}
-    document_store.commit_generated(
+    document_store.write_document(
         owner,
         solution_id,
         "prd",
         "# 生成版",
+        mode="append",
         pending_items=[item],
         run_summary={"kind": "prd", "duration_ms": 4321},
     )
@@ -195,17 +196,24 @@ def test_commit_generated_replaces_all_three_fields(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
 
-    document_store.commit_generated(
-        owner, solution_id, "prd", "第一版", pending_items=[{"id": "a"}], run_summary={"kind": "prd"}
+    document_store.write_document(
+        owner,
+        solution_id,
+        "prd",
+        "第一版",
+        mode="append",
+        pending_items=[{"id": "a"}],
+        run_summary={"kind": "prd"},
     )
-    item = document_store.commit_generated(
+    item = document_store.write_document(
         owner,
         solution_id,
         "prd",
         "第二版",
+        mode="append",
         pending_items=[],
         run_summary={"kind": "prd", "duration_ms": 2},
-    )
+    ).document
 
     assert item is not None
     assert item["content"] == "第二版"
@@ -218,7 +226,7 @@ def test_deleting_solution_cascades_to_documents(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# x")
+    document_store.write_document(owner, solution_id, "prd", "# x", mode="append")
     assert len(_documents(solution_id)) == 1
 
     assert client.delete(f"/api/solutions/{solution_id}").status_code == 200
@@ -241,7 +249,7 @@ def test_generation_appends_version_and_manual_edit_reuses_it(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
 
-    document_store.commit_generated(owner, solution_id, "prd", "第一版")
+    document_store.write_document(owner, solution_id, "prd", "第一版", mode="append")
     assert [v["version_no"] for v in _versions(solution_id, "prd")] == [1]
 
     body = client.put(
@@ -260,17 +268,23 @@ def test_in_place_rewrite_replaces_all_three_fields_without_new_version(client) 
     solution_id = _new_solution(client)
     owner = _user_id("alice")
 
-    document_store.commit_generated(
-        owner, solution_id, "prd", "生成版", pending_items=[{"id": "a"}], run_summary={"kind": "prd"}
+    document_store.write_document(
+        owner,
+        solution_id,
+        "prd",
+        "生成版",
+        mode="append",
+        pending_items=[{"id": "a"}],
+        run_summary={"kind": "prd"},
     )
-    document_store.commit_generated(
+    document_store.write_document(
         owner,
         solution_id,
         "prd",
         "改写版",
+        mode="replace",
         pending_items=[{"id": "b"}],
         run_summary={"kind": "prd", "duration_ms": 9},
-        append_version=False,
         source="optimize",
     )
 
@@ -287,24 +301,26 @@ def test_regenerating_appends_version_and_keeps_downstream(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
 
-    document_store.commit_generated(owner, solution_id, "prd", "PRD v1")
+    document_store.write_document(owner, solution_id, "prd", "PRD v1", mode="append")
     prd_meta = document_store.current_version_meta(owner, solution_id, "prd")
-    document_store.commit_generated(
+    document_store.write_document(
         owner,
         solution_id,
         "api_docs",
         "接口 v1",
+        mode="append",
         metadata={"derived_from": {"prd": prd_meta}},
     )
-    document_store.commit_generated(
+    document_store.write_document(
         owner,
         solution_id,
         "prompts",
         "提示词 v1",
+        mode="append",
         metadata={"derived_from": {"prd": prd_meta}},
     )
 
-    document_store.commit_generated(owner, solution_id, "prd", "PRD v2")
+    document_store.write_document(owner, solution_id, "prd", "PRD v2", mode="append")
 
     docs = {doc["kind"]: doc for doc in document_store.list_documents(owner, solution_id)}
     assert set(docs) == {"prd", "api_docs", "prompts"}
@@ -320,18 +336,19 @@ def test_downstream_goes_stale_after_upstream_hand_edit(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
 
-    document_store.commit_generated(owner, solution_id, "prd", "PRD v1")
+    document_store.write_document(owner, solution_id, "prd", "PRD v1", mode="append")
     prd_meta = document_store.current_version_meta(owner, solution_id, "prd")
-    document_store.commit_generated(
+    document_store.write_document(
         owner,
         solution_id,
         "api_docs",
         "接口 v1",
+        mode="append",
         metadata={"derived_from": {"prd": prd_meta}},
     )
     assert document_store.get_document(owner, solution_id, "api_docs")["stale"] is False
 
-    document_store.save_document(owner, solution_id, "prd", "PRD v1（手改一句）")
+    document_store.write_document(owner, solution_id, "prd", "PRD v1（手改一句）", mode="manual")
 
     assert document_store.get_document(owner, solution_id, "api_docs")["stale"] is True
 
@@ -342,8 +359,14 @@ def test_checkpoint_appends_version_and_inherits_meta(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
     item = {"id": "x", "question": "?"}
-    document_store.commit_generated(
-        owner, solution_id, "prd", "生成版", pending_items=[item], run_summary={"kind": "prd"}
+    document_store.write_document(
+        owner,
+        solution_id,
+        "prd",
+        "生成版",
+        mode="append",
+        pending_items=[item],
+        run_summary={"kind": "prd"},
     )
 
     saved = document_store.checkpoint(owner, solution_id, "prd", "手工存的一版", "满意")
@@ -364,11 +387,21 @@ def test_restore_appends_new_version_copying_source(client) -> None:
     solution_id = _new_solution(client)
     owner = _user_id("alice")
 
-    document_store.commit_generated(
-        owner, solution_id, "prd", "第一版", pending_items=[{"id": "v1"}]
+    document_store.write_document(
+        owner,
+        solution_id,
+        "prd",
+        "第一版",
+        mode="append",
+        pending_items=[{"id": "v1"}],
     )
-    document_store.commit_generated(
-        owner, solution_id, "prd", "第二版", pending_items=[{"id": "v2"}]
+    document_store.write_document(
+        owner,
+        solution_id,
+        "prd",
+        "第二版",
+        mode="append",
+        pending_items=[{"id": "v2"}],
     )
     first = [v for v in _versions(solution_id, "prd") if v["version_no"] == 1][0]
 
@@ -388,7 +421,7 @@ def test_restore_unknown_version_returns_none(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "当前版")
+    document_store.write_document(owner, solution_id, "prd", "当前版", mode="append")
 
     assert document_store.restore(owner, solution_id, "prd", 99999) is None
     assert [v["version_no"] for v in _versions(solution_id, "prd")] == [1]
@@ -404,8 +437,8 @@ def test_list_versions_summary_marks_current(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "第一版")
-    document_store.commit_generated(owner, solution_id, "prd", "第二版")
+    document_store.write_document(owner, solution_id, "prd", "第一版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "第二版", mode="append")
 
     versions = document_store.list_versions(owner, solution_id, "prd")
 
@@ -422,8 +455,14 @@ def test_get_version_returns_full_content(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(
-        owner, solution_id, "prd", "第一版", pending_items=[{"id": "a"}], run_summary={"kind": "prd"}
+    document_store.write_document(
+        owner,
+        solution_id,
+        "prd",
+        "第一版",
+        mode="append",
+        pending_items=[{"id": "a"}],
+        run_summary={"kind": "prd"},
     )
     version_id = int(_versions(solution_id, "prd")[0]["id"])
 
@@ -448,7 +487,7 @@ def test_document_outward_shape_is_unchanged(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 正文")
+    document_store.write_document(owner, solution_id, "prd", "# 正文", mode="append")
 
     body = client.get(f"/api/solutions/{solution_id}/documents").json()
 
@@ -508,11 +547,12 @@ def test_version_list_and_detail_via_http(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(
+    document_store.write_document(
         owner,
         solution_id,
         "prd",
         "# 第一版",
+        mode="append",
         pending_items=[{"id": "a"}],
         run_summary={"kind": "prd"},
     )
@@ -538,7 +578,7 @@ def test_checkpoint_via_http_appends_version(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 生成版")
+    document_store.write_document(owner, solution_id, "prd", "# 生成版", mode="append")
 
     response = client.post(
         f"/api/solutions/{solution_id}/documents/prd/checkpoint",
@@ -570,8 +610,8 @@ def test_restore_via_http_switches_current_back(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第一版")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第二版")
+    document_store.write_document(owner, solution_id, "prd", "# 第一版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "# 第二版", mode="append")
     first = [v for v in _versions(solution_id, "prd") if v["version_no"] == 1][0]
 
     restored = client.post(
@@ -595,7 +635,7 @@ def test_unknown_version_returns_404(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# x")
+    document_store.write_document(owner, solution_id, "prd", "# x", mode="append")
 
     assert (
         client.get(f"/api/solutions/{solution_id}/documents/prd/versions/99999").status_code
@@ -614,7 +654,7 @@ def test_versions_are_invisible_to_other_users(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 私有")
+    document_store.write_document(owner, solution_id, "prd", "# 私有", mode="append")
     version_id = int(_versions(solution_id, "prd")[0]["id"])
 
     client.cookies.clear()
@@ -665,8 +705,8 @@ def test_delete_version_removes_history_and_keeps_current(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第一版")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第二版")
+    document_store.write_document(owner, solution_id, "prd", "# 第一版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "# 第二版", mode="append")
     first = [v for v in _versions(solution_id, "prd") if v["version_no"] == 1][0]
 
     response = client.delete(
@@ -685,7 +725,7 @@ def test_deleting_current_version_is_rejected(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第一版")
+    document_store.write_document(owner, solution_id, "prd", "# 第一版", mode="append")
     current = _versions(solution_id, "prd")[0]
 
     response = client.delete(
@@ -704,9 +744,9 @@ def test_cannot_delete_the_only_remaining_version(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第一版")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第二版")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第三版")
+    document_store.write_document(owner, solution_id, "prd", "# 第一版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "# 第二版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "# 第三版", mode="append")
     by_no = {v["version_no"]: int(v["id"]) for v in _versions(solution_id, "prd")}
 
     # v1、v2 都能删
@@ -741,7 +781,7 @@ def test_append_version_is_atomic_when_failure_before_commit(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "第一版")
+    document_store.write_document(owner, solution_id, "prd", "第一版", mode="append")
 
     before_versions = _versions(solution_id, "prd")
     assert len(before_versions) == 1
@@ -785,7 +825,7 @@ def test_delete_unknown_version_returns_404(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# x")
+    document_store.write_document(owner, solution_id, "prd", "# x", mode="append")
 
     response = client.delete(f"/api/solutions/{solution_id}/documents/prd/versions/99999")
 
@@ -803,8 +843,8 @@ def test_delete_version_invisible_to_other_users(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第一版")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第二版")
+    document_store.write_document(owner, solution_id, "prd", "# 第一版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "# 第二版", mode="append")
     first = [v for v in _versions(solution_id, "prd") if v["version_no"] == 1][0]
 
     client.cookies.clear()
@@ -834,8 +874,8 @@ def test_delete_version_service_outcomes(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第一版")
-    document_store.commit_generated(owner, solution_id, "prd", "# 第二版")
+    document_store.write_document(owner, solution_id, "prd", "# 第一版", mode="append")
+    document_store.write_document(owner, solution_id, "prd", "# 第二版", mode="append")
     by_no = {v["version_no"]: int(v["id"]) for v in _versions(solution_id, "prd")}
 
     # 不存在的版本 → missing
