@@ -22,7 +22,6 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { backend } from '@/services/backend'
 import { fromStatePayload, toStatePayload } from '@/services/codec'
 import { SolutionNotFoundError } from '@/services/errors'
-import { detachAll as detachAllSubscriptions } from '@/services/runSubscriptions'
 import { useDocumentsStore } from '@/stores/documents'
 import { useDocumentVersionsStore } from '@/stores/documentVersions'
 import { useRunsStore } from '@/stores/runs'
@@ -231,7 +230,7 @@ export const useSolutionsStore = defineStore('solutions', () => {
   // ------------------------------------------------------------------
 
   function detachActiveRun(): void {
-    detachAllSubscriptions()
+    // runs.detach() 原子中止全部连接 + 停计时器 + 清游标 + 清压制位 + 重置预览
     runs.detach()
   }
 

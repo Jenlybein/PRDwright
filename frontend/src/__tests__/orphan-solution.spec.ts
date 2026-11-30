@@ -9,7 +9,6 @@ let restoreBackend: (() => void) | null = null
 
 import { useClarificationChat } from '@/composables/useClarificationChat'
 import { useDocumentPipeline } from '@/composables/useDocumentPipeline'
-import { resetForTests as resetSubscriptions } from '@/services/runSubscriptions'
 import { useDocumentsStore } from '@/stores/documents'
 import { useRunsStore } from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
@@ -63,7 +62,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   // 订阅登记表是模块级的：不清会让上一个用例挂在同一 jobId 上的订阅挡掉这一次的订阅
-  resetSubscriptions()
+  useRunsStore().resetSubscriptionsForTests()
 
   workflow = useWorkflowStore()
   solutions = useSolutionsStore()

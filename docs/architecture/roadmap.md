@@ -830,7 +830,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 已实现 |
 | **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 已实现 |
 | **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 已实现 |
-| **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 待开始 |
+| **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 已实现 |
 | **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 待开始 |
 | **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 待开始 |
 
@@ -888,5 +888,14 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 新增行为与契约守卫：`frontend/src/__tests__/backend-seam-and-session-atomicity.spec.ts`（5 条，覆盖退役旧对话流与 `describeJobError` 通用化、`singleFlightSaver` 防抖单飞与失败不死循环、`backend()` 真接缝与 `workflow.ts` 删 6 个浅转发、`runSummarySync` 的 `sessionEpoch` 跨方案隔离、全仓零服务层 `vi.mock` 与 `DOCUMENT_TITLES` 唯一源）。
    - 全量测试去 `vi.mock` 迁移：11 份 store/composable/组件测试接入 `installBackend(createFakeBackend())`，2 份 HTTP 适配器测试改为直接 spy `services/http.ts`，清除 28 块服务层 `vi.mock` 与 10 份手抄假错误类；`api.spec.ts` 移除已退役的 4 条 `continue-stream` 用例。
    - 用户端全量离线回归：`cd frontend && npm run build && npm run test:unit -- --run` → **46 文件 / 780 passed / 0 failed**（基线 45 文件 / 779 条 + 5 新增 - 4 退役），`vue-tsc --build` + `vite build` 通过；`backend/tests/test_closeout_docs.py` 全绿。
+
+### 16.7 本票 #111（T2）范围与验收
+
+1. **单一运行控制器（`frontend/src/stores/runs.ts`）**：吸收原 `runSubscriptions.ts`、5 个 `useJob` 实例（统一管理 `controllers` / `timers` / `cursors`）与 `AppV2.vue` 运行视图接管/压制位/徽标/重连筛选逻辑；`detach()` 原子清空连接 + 计时器 + 游标 + 压制位 + 预览，根治切方案 A→B→A 正文截断；删除 `runSubscriptions.ts`、`useJob.ts` 及 `runs.ts` 3 个死符号（`isRunning` / `runOf` / `refineDocKind`）。
+2. **声明式任务动作表与 6 处缺陷修复**：`frontend/src/utils/workflow.ts` 建 `JOB_ACTION_SPECS`（覆盖全部 9 种文档任务，派生 `JOB_KIND_NAVIGATES_TO_RUN_VIEW`）收拢 `useDocumentPipeline.ts` 9 条复制路径——修复取消/被取代重审误标审核失败（契约 C-C1）、5 处入口先跳页再拦重入、`applyClarification` 漏清预览、三份产物初始阶段统一 `outlining`、统一离屏失败提示、整篇生成后 `refreshTurns()` 同步归档澄清。
+3. **复测与收口**：
+   - 新增行为与契约守卫：`frontend/src/__tests__/run-controller-and-six-bugs.spec.ts`（6 条，覆盖切方案 A→B→A `detach()` 清游标不断头、取消/被取代重审不调用 `setReviewFailed`、5 处入口重入拦截不抢先 `goTo`、`applyClarification` 必清残留预览、接口文档与提示词初始阶段统一 `outlining` 与离屏失败提示 + 整篇生成后 `refreshTurns()`、删 2 个碎片文件与 3 个死符号）。
+   - 同步迁移 7 份既有测试至单一运行控制器（`run-subscriptions.spec.ts` / `useJob.spec.ts` / `runs-store.spec.ts` / `solution-switch-isolation.spec.ts` / `orphan-solution.spec.ts` / `useClarificationChat.spec.ts` / `dead-code.spec.ts`）。
+   - 用户端全量离线回归：`cd frontend && npm run build && npm run test:unit -- --run` → **47 文件 / 786 passed / 0 failed**（基线 46 文件 / 780 条 + 6 新增），`vue-tsc --build` + `vite build` 通过；`backend/tests/test_closeout_docs.py` 全绿。
 
 

@@ -10,10 +10,6 @@ import { useClarificationChat } from '../composables/useClarificationChat'
 import { useRunsStore } from '../stores/runs'
 import { useSolutionsStore } from '../stores/solutions'
 import { useWorkflowStore } from '../stores/workflow'
-import {
-  detachAll as detachAllSubscriptions,
-  resetForTests as resetSubscriptions,
-} from '../services/runSubscriptions'
 import type { ChatMessage, ChatStage, RequirementsSummary } from '../types'
 
 /**
@@ -65,7 +61,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   // 订阅登记表是模块级的：不清会让「重连幂等」的用例被上一个用例的残留挡住
-  resetSubscriptions()
+  useRunsStore().resetSubscriptionsForTests()
   fake.jobs.create.mockResolvedValue({ jobId: 42, status: 'running' })
   fake.jobs.readStream.mockResolvedValue({
     conversationId: '',
@@ -281,7 +277,7 @@ describe('中断与串会话', () => {
   it('订阅被主动中止时，不报「生成失败」', async () => {
     fake.jobs.readStream.mockImplementation(async () => {
       // 用户走开：本地订阅被掐（服务端任务照跑，会话代次并没有变）
-      detachAllSubscriptions()
+      useRunsStore().detach()
       throw abortError()
     })
     const { chat } = makeChat()
@@ -328,7 +324,7 @@ describe('中断与串会话', () => {
     fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       // 半截内容先摆上来（这正是用户说的「已经接回来了」）
       handlers?.onChunk?.({ text: '已经接回来的一半' })
-      detachAllSubscriptions()
+      useRunsStore().detachSubscription(99)
       throw abortError()
     })
     useRunsStore().restore({

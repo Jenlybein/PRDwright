@@ -7,7 +7,6 @@ import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend
 let fake: FakeBackendClient
 let restoreBackend: (() => void) | null = null
 
-import { useJob } from '@/composables/useJob'
 import type { StreamHandlers } from '@/services/api'
 import { ApiError } from '@/services/errors'
 import { useRunsStore } from '@/stores/runs'
@@ -111,7 +110,7 @@ describe('useJob.start', () => {
       mvp_features: [],
     }
 
-    const job = useJob()
+    const job = useRunsStore()
     // 请求体只放「做什么、对哪一份」：上游需求由后端按方案取（票 #54）
     const result = await job.start('prd', { reviewEnabled: false }, {})
 
@@ -156,15 +155,15 @@ describe('useJob.start', () => {
       onSnapshot: (value) => seen.push(`snapshot:${value.finalizedText}`),
     }
 
-    const job = useJob()
+    const job = useRunsStore()
     const result = await job.start('prd', {}, handlers)
 
     // 透传：调用方拿得到所有事件
     expect(seen).toEqual(['snapshot:# 正文\n', 'chunk:增量'])
     // 记录：快照、阶段、收尾摘要
-    expect(job.snapshot.value).toEqual(snap)
-    expect(job.phase.value).toBe('reviewing')
-    expect(job.runSummary.value).toEqual(runSummary())
+    expect(job.snapshot).toEqual(snap)
+    expect(job.phase).toBe('reviewing')
+    expect(job.runSummary).toEqual(runSummary())
     expect(result).toEqual({
       reply: '# 正文\n增量',
       ok: true,
@@ -174,14 +173,14 @@ describe('useJob.start', () => {
   })
 
   it('已用时：快照用服务端的值锚定，收尾停在权威总耗时上', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     const seen: number[] = []
     fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       // 订阅一开始后端就发快照：此时本地计时器才刚起（0），必须被服务端值锚定
       handlers?.onSnapshot?.(snapshot({ elapsedMs: 30_000 }))
-      seen.push(job.elapsedMs.value)
+      seen.push(job.elapsedMs)
       handlers?.onRunSummary?.(runSummary({ durationMs: 45_000 }))
-      seen.push(job.elapsedMs.value)
+      seen.push(job.elapsedMs)
       return { conversationId: '', reply: '', asks: [] }
     })
 
@@ -189,22 +188,22 @@ describe('useJob.start', () => {
 
     // 快照把已用时从 0 锚到 30 秒，收尾摘要把总耗时定在 45 秒
     expect(seen).toEqual([30_000, 45_000])
-    expect(job.elapsedMs.value).toBe(45_000)
+    expect(job.elapsedMs).toBe(45_000)
   })
 
   it('重新开始一轮生成时，已用时归零重算（不延续上一轮）', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onRunSummary?.(runSummary({ durationMs: 9_000 }))
       return { conversationId: '', reply: '', asks: [] }
     })
 
     await job.start('prd', {}, {})
-    expect(job.elapsedMs.value).toBe(9_000)
+    expect(job.elapsedMs).toBe(9_000)
 
     const duringSecond: number[] = []
     fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
-      duringSecond.push(job.elapsedMs.value)
+      duringSecond.push(job.elapsedMs)
       handlers?.onSnapshot?.(snapshot({ elapsedMs: 1_000 }))
       return { conversationId: '', reply: '', asks: [] }
     })
@@ -213,21 +212,21 @@ describe('useJob.start', () => {
 
     // 第二轮起步时是 0（不是上一轮的 9 秒），随后被这一轮的快照锚定
     expect(duringSecond).toEqual([0])
-    expect(job.elapsedMs.value).toBe(1_000)
+    expect(job.elapsedMs).toBe(1_000)
   })
 
   it('重连会清掉上一轮的运行摘要（避免把旧用量当成本次生成）', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onRunSummary?.(runSummary({ durationMs: 1_000 }))
       return { conversationId: '', reply: '', asks: [] }
     })
     await job.start('prd', {}, {})
-    expect(job.runSummary.value).not.toBeNull()
+    expect(job.runSummary).not.toBeNull()
 
     const duringReconnect: unknown[] = []
     fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
-      duringReconnect.push(job.runSummary.value)
+      duringReconnect.push(job.runSummary)
       handlers?.onRunSummary?.(runSummary({ durationMs: 30_000, requestId: 'req-second' }))
       return { conversationId: '', reply: '', asks: [] }
     })
@@ -235,7 +234,7 @@ describe('useJob.start', () => {
     await job.reconnect(12, {})
 
     expect(duringReconnect).toEqual([null])
-    expect(job.runSummary.value?.requestId).toBe('req-second')
+    expect(job.runSummary?.requestId).toBe('req-second')
   })
 
   it('optimize 就地流式：不改变当前阶段', async () => {
@@ -249,7 +248,7 @@ describe('useJob.start', () => {
       return { conversationId: '', reply: '', asks: [] }
     })
 
-    const job = useJob()
+    const job = useRunsStore()
     await job.start('optimize', { document: '# 原文', instruction: '更简洁' }, {})
 
     expect(workflow.viewState).toBe('review-prd')
@@ -265,12 +264,12 @@ describe('useJob.start', () => {
       new ApiError('上游连接中断', 'LLM_UPSTREAM_ERROR'),
     )
 
-    const job = useJob()
+    const job = useRunsStore()
     const result = await job.start('prd', {}, {})
 
     expect(result.ok).toBe(false)
     expect(result.errorCode).toBe('LLM_UPSTREAM_ERROR')
-    expect(job.error.value).toBe('上游连接中断')
+    expect(job.error).toBe('上游连接中断')
   })
 })
 
@@ -282,14 +281,14 @@ describe('useJob.reconnect', () => {
       return { conversationId: '', reply: '半句续写', asks: [] }
     })
 
-    const job = useJob()
+    const job = useRunsStore()
     // 重连的是「快照里恢复出来的那一支」：先登记运行态，`reconnect` 才认领得到事件
     useRunsStore().restore({ jobId: 5, solutionId: 1, jobKind: 'prd', docKind: 'prd' })
     const result = await job.reconnect(5, {})
 
     expect(fake.jobs.create).not.toHaveBeenCalled()
     expect(fake.jobs.readStream).toHaveBeenCalledWith(5, expect.anything(), expect.anything())
-    expect(job.snapshot.value).toEqual(snap)
+    expect(job.snapshot).toEqual(snap)
     expect(result).toEqual({
       reply: '半句续写',
       ok: true,
@@ -310,7 +309,7 @@ describe('useJob 按游标续读（#86）', () => {
   }
 
   it('传输中断后按最后收到的游标续读一次，已经显示过的正文不重放', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     // 第一次订阅：快照（游标 0）→ 增量（游标 7）→ 连接被掐断
     fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(0)
@@ -339,7 +338,7 @@ describe('useJob 按游标续读（#86）', () => {
   })
 
   it('服务端下发的 error 事件是结论而不是断线：不续读', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(3)
       throw new ApiError('上游连接中断', 'LLM_UPSTREAM_ERROR')
@@ -353,7 +352,7 @@ describe('useJob 按游标续读（#86）', () => {
   })
 
   it('一条事件都没收到就断开：没有续读的落点，不重试', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     fake.jobs.readStream.mockImplementationOnce(async () => {
       throw new Error('连不上')
     })
@@ -365,7 +364,7 @@ describe('useJob 按游标续读（#86）', () => {
   })
 
   it('正常结束后清掉游标：下一次订阅重新拿快照（不带游标）', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     useRunsStore().restore({ jobId: 5, solutionId: 1, jobKind: 'prd', docKind: 'prd' })
     fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(11)
@@ -381,7 +380,7 @@ describe('useJob 按游标续读（#86）', () => {
   })
 
   it('detach 清空游标，之后重连不跳过正文', async () => {
-    const job = useJob()
+    const job = useRunsStore()
     fake.jobs.readStream.mockImplementationOnce((_jobId, handlers, signal) => {
       handlers?.onCursor?.(5)
       return new Promise((_resolve, reject) => {
@@ -413,7 +412,7 @@ describe('useJob.detach', () => {
     })
 
     const workflow = useWorkflowStore()
-    const job = useJob()
+    const job = useRunsStore()
     const pending = job.start('prd', {}, {})
     // 让 createJob / flush 走完，订阅进入在途状态
     await flushPromises()
@@ -427,8 +426,8 @@ describe('useJob.detach', () => {
     expect(result.ok).toBe(false)
     // 但必须能分辨「中止」与「失败」：调用方靠它决定要不要弹错误提示
     expect(result.aborted).toBe(true)
-    expect(job.error.value).toBe('')
-    expect(job.running.value).toBe(false)
+    expect(job.error).toBe('')
+    expect(job.running).toBe(false)
     // 退订之后连运行态一起清：此后还在道上飞的事件写不进任何地方
     expect(useRunsStore().hasRunning).toBe(false)
     // 服务端任务没有被取消——本期没有 cancel 端点，只创建了一次任务
