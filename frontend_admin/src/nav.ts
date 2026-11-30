@@ -71,9 +71,9 @@ export const CONFIG_SECTIONS: ConfigSection[] = [
   {
     key: 'generation',
     label: '模型生成配置',
-    groups: ['prd', 'review'],
+    groups: ['review'],
     providers: false,
-    help: '控制 PRD 逐章撰写的节奏与审核强度。改完对下一次生成生效，正在跑的任务不受影响。',
+    help: '控制文档审核与改写策略。改完对下一次生成生效，正在跑的任务不受影响。',
   },
   {
     key: 'budget',

@@ -47,6 +47,7 @@ const PLATFORM = {
   task_count: 340,
   succeeded_count: 300,
   prompt_tokens: 1_200_000,
+  cached_input_tokens: 600_000,
   completion_tokens: 500_000,
   // 四个数字（票 #89）
   queue_count: 7,
@@ -332,5 +333,19 @@ describe('概览页', () => {
     await vi.waitFor(() => {
       expect(wrapper.text()).toContain('需要管理员权限')
     })
+  })
+
+  it('展示 KV 缓存命中率，尚无输入 Token 时显示破折号（票 #106）', async () => {
+    const { wrapper } = await render()
+    const tile = wrapper.find('[data-metric="cache-hit"]')
+    expect(tile.exists()).toBe(true)
+    expect(tile.text()).toContain('50.0%')
+    expect(tile.text()).toContain('600,000')
+
+    const { wrapper: empty } = await render([day()], [user()], null, {
+      prompt_tokens: 0,
+      cached_input_tokens: 0,
+    })
+    expect(empty.find('[data-metric="cache-hit"]').text()).toContain('—')
   })
 })

@@ -19,7 +19,7 @@ import { useRoute } from 'vue-router'
 
 import AdminModal from '@/components/AdminModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import { formatDuration } from '@/format'
+import { formatDuration, formatLocalTime } from '@/format'
 
 import {
   cancelJob,
@@ -45,6 +45,10 @@ const KIND_LABELS: Record<string, string> = {
   api_docs: 'API 文档',
   prompts: '提示词',
   optimize: '优化',
+  clarify: '澄清改写',
+  auto_clarify: 'AI 自行澄清',
+  review: '重新审核',
+  review_fix: '按结论修复',
   chat: '对话',
 }
 
@@ -54,6 +58,10 @@ const KIND_OPTIONS = [
   { value: 'api_docs', label: 'API 文档' },
   { value: 'prompts', label: '提示词' },
   { value: 'optimize', label: '优化' },
+  { value: 'clarify', label: '澄清改写' },
+  { value: 'auto_clarify', label: 'AI 自行澄清' },
+  { value: 'review', label: '重新审核' },
+  { value: 'review_fix', label: '按结论修复' },
   { value: 'chat', label: '对话' },
 ]
 
@@ -109,9 +117,9 @@ async function load(silent = false) {
   error.value = ''
   try {
     const page = await fetchJobs({
-      // 七态（票 #84）：在途是三个值，后端接受逗号分隔；单个值仍是合法输入。
+      // 七态（票 #84）：在途是三个值，后端接受逗号分隔；「卡死」走独立布尔参数 stuck=true，不把 'stuck' 当状态传。
       status:
-        tab.value === 'all'
+        tab.value === 'all' || tab.value === 'stuck'
           ? ''
           : tab.value === 'active'
             ? 'pending,running,cancelling'
@@ -223,28 +231,8 @@ function sayFail(text: string) {
   notice.value = ''
 }
 
-/**
- * 后端存的是**不带时区标记**的 UTC 串（`utc_now_text()`），
- * 直接 `new Date()` 会被浏览器当成本地时间——东八区会整体差 8 小时。
- */
-function parseUtc(value: string): Date | null {
-  if (!value) return null
-  const date = new Date(value.endsWith('Z') ? value : `${value}Z`)
-  return Number.isNaN(date.getTime()) ? null : date
-}
-
-function formatTime(value: string): string {
-  const date = parseUtc(value)
-  if (!date) return '—'
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-  )
-}
-
-// 耗时读数与概览页的「平均耗时」共用同一个格式化（见 `@/format`）——
-// 同一个后台里同一份秒数不该出现两种读法。
+// 耗时与时间读数均走 `@/format`（见 `formatDuration` / `formatLocalTime`）——
+// 同一个后台里同一份数据不该出现多种读法。
 
 /**
  * 任务七态的文案（票 #84，与后端 `status` 一一对应）。
@@ -407,8 +395,13 @@ function totalTokens(job: AdminJob): string {
               </td>
               <td class="font-mono text-xs">{{ job.phase || '—' }}</td>
               <td class="tnum">{{ formatDuration(job.duration_seconds) }}</td>
-              <td class="tnum">{{ totalTokens(job) }}</td>
-              <td class="tnum text-xs">{{ formatTime(job.updated_at) }}</td>
+              <td class="tnum">
+                {{ totalTokens(job) }}
+                <span v-if="job.cached_input_tokens > 0" class="block text-[11px] text-subtle">
+                  缓存 {{ job.cached_input_tokens.toLocaleString() }}
+                </span>
+              </td>
+              <td class="tnum text-xs">{{ formatLocalTime(job.updated_at) }}</td>
               <td>
                 <div class="flex flex-wrap items-center gap-1.5">
                   <!-- 详情进弹窗：就地插一行会把整张表的列宽重新算一遍，
@@ -463,15 +456,21 @@ function totalTokens(job: AdminJob): string {
       <dl v-if="openedJob" class="grid gap-x-6 gap-y-2 sm:grid-cols-2">
         <div class="flex gap-2">
           <dt class="kicker w-20 shrink-0 pt-0.5">创建时间</dt>
-          <dd class="tnum text-xs text-ink">{{ formatTime(openedJob.created_at) }}</dd>
+          <dd class="tnum text-xs text-ink">{{ formatLocalTime(openedJob.created_at) }}</dd>
         </div>
         <div class="flex gap-2">
           <dt class="kicker w-20 shrink-0 pt-0.5">最后更新</dt>
-          <dd class="tnum text-xs text-ink">{{ formatTime(openedJob.updated_at) }}</dd>
+          <dd class="tnum text-xs text-ink">{{ formatLocalTime(openedJob.updated_at) }}</dd>
         </div>
         <div class="flex gap-2">
           <dt class="kicker w-20 shrink-0 pt-0.5">输入 Token</dt>
           <dd class="tnum text-xs text-ink">{{ openedJob.prompt_tokens.toLocaleString() }}</dd>
+        </div>
+        <div class="flex gap-2">
+          <dt class="kicker w-20 shrink-0 pt-0.5">缓存命中</dt>
+          <dd class="tnum text-xs text-ink">
+            {{ (openedJob.cached_input_tokens ?? 0).toLocaleString() }}
+          </dd>
         </div>
         <div class="flex gap-2">
           <dt class="kicker w-20 shrink-0 pt-0.5">输出 Token</dt>
@@ -516,7 +515,7 @@ function totalTokens(job: AdminJob): string {
       </template>
 
       <p class="text-sm text-body">
-        任务在下一个可中断点停下；文档不会保留半截正文。
+        任务在下一个可中断点停下；已生成的部分内容会留在任务记录里，不会写入文档新版本。
       </p>
 
       <template #footer>

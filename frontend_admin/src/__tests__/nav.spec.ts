@@ -16,8 +16,8 @@ import { describe, expect, it } from 'vitest'
 
 import { CONFIG_SECTIONS, DEFAULT_SECTION, NAV, flatNav, sectionOf } from '@/nav'
 
-/** 与后端 admin_config_service._GROUPS 对齐 */
-const BACKEND_GROUPS = ['prd', 'review', 'llm', 'quota', 'auth']
+/** 与后端 admin_config_service._GROUPS 对齐（票 #106 移除已退役的 prd 组） */
+const BACKEND_GROUPS = ['review', 'llm', 'quota', 'auth']
 
 describe('后台导航', () => {
   it('「配置」下面有四个子菜单项，且没有「全部」', () => {

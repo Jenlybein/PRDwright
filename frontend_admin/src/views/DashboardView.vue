@@ -126,6 +126,14 @@ const avgDurationText = computed(() => {
   return seconds === null || seconds === undefined ? '—' : formatDuration(seconds)
 })
 
+/** KV 缓存命中率：累计缓存命中输入 Token / 累计输入 Token；尚无输入 Token 时显示「—」 */
+const cacheHitRateText = computed(() => {
+  const prompt = stats.value?.prompt_tokens ?? 0
+  const cached = stats.value?.cached_input_tokens ?? 0
+  if (prompt <= 0) return '—'
+  return `${((cached / prompt) * 100).toFixed(1)}%`
+})
+
 /**
  * 卡死数可点：跳到任务监控页的「卡死」标签。
  *
@@ -315,7 +323,7 @@ onMounted(load)
           </p>
         </header>
 
-        <div class="grid grid-cols-1 gap-px bg-line sm:grid-cols-2 xl:grid-cols-4">
+        <div class="grid grid-cols-1 gap-px bg-line sm:grid-cols-2 xl:grid-cols-5">
           <!-- 排队数：当前快照 -->
           <div data-metric="queue" class="bg-card px-4 py-3">
             <p class="kicker">排队数</p>
@@ -342,6 +350,15 @@ onMounted(load)
             <p class="tnum mt-1 text-xl font-black text-ink">{{ avgDurationText }}</p>
             <p class="mt-1 text-[11px] text-subtle">
               已收尾任务从创建到收尾的平均时长，含重试与退避。
+            </p>
+          </div>
+
+          <!-- 缓存命中率：全管线共享前缀命中收益 -->
+          <div data-metric="cache-hit" class="bg-card px-4 py-3">
+            <p class="kicker">缓存命中率</p>
+            <p class="tnum mt-1 text-xl font-black text-ink">{{ cacheHitRateText }}</p>
+            <p class="mt-1 text-[11px] text-subtle">
+              累计命中 {{ (stats.cached_input_tokens ?? 0).toLocaleString() }} 输入 Token。
             </p>
           </div>
 

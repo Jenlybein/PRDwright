@@ -140,6 +140,20 @@ class UserRepository:
             ).scalar_one()
         )
 
+    def count_admins_for_update(self) -> int:
+        """加行锁统计当前管理员人数（同一事务内防并发撤权/停用/删光最后一位管理员）。"""
+        ids = (
+            self.session.execute(
+                select(UserModel.id)
+                .where(UserModel.is_admin.is_(True))
+                .order_by(UserModel.id)
+                .with_for_update()
+            )
+            .scalars()
+            .all()
+        )
+        return len(ids)
+
     def set_active(self, user_id: int, is_active: bool) -> None:
         """停用 / 启用账号。
 

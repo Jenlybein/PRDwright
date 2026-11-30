@@ -311,8 +311,8 @@ def register(username: str, password: str, invite_code: str) -> User:
     return _to_user(created)
 
 
-def create_user_direct(username: str, password: str) -> User:
-    """**不经过邀请码**直接建号，供运维脚本初始化账号使用。
+def create_user_direct(username: str, password: str, *, is_admin: bool = False) -> User:
+    """**不经过邀请码**直接建号，供运维脚本与管理后台建号使用。
 
     与 `register` 的差别只有「跳过邀请码核销」这一处，
     用户名 / 密码的强度校验与重名检查完全一致——否则脚本就成了绕过安全策略的后门。
@@ -324,7 +324,7 @@ def create_user_direct(username: str, password: str) -> User:
         users = UserRepository(session)
         if users.get_by_username(username) is not None:
             raise AuthError("该用户名已被注册")
-        created = users.create(username, password_hash, salt)
+        created = users.create(username, password_hash, salt, is_admin=is_admin)
 
     return _to_user(created)
 

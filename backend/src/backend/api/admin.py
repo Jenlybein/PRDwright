@@ -660,26 +660,6 @@ async def reset_config(
     )
 
 
-@router.get(
-    "/config/effective",
-    response_model=schemas.AdminConfigResponse,
-    summary="当前生效配置（复核用）",
-)
-async def config_effective(
-    user: User = Depends(require_admin),
-) -> schemas.AdminConfigResponse:
-    """与 `GET /config` 同一份数据，但**语义不同**：它是给前端「保存后复核」用的。
-
-    为什么需要它
-    ------------
-    `PATCH` 的响应体也可能是缓存里的回声（比如多 worker 里写的那台与读的那台不是同一个
-    进程）。让前端**再独立请求一次**，两次一致才算真的生效——这是唯一能排除
-    「响应体看着对、实际没写进去」的办法。
-    """
-    del user
-    return schemas.AdminConfigResponse(**admin_config_service.get_config())
-
-
 # ----------------------------------------------------------------------
 # 模型供应商（v4 T3）
 # ----------------------------------------------------------------------
