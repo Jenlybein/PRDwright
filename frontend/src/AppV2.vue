@@ -26,10 +26,10 @@ import { backend } from '@/services/backend'
 import { useAuthStore } from '@/stores/auth'
 import { useDocumentsStore } from '@/stores/documents'
 import { useDocumentVersionsStore } from '@/stores/documentVersions'
-import { useRunsStore } from '@/stores/runs'
+import { pickInFlightDocJob, useRunsStore } from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
 import { useWorkflowStore } from '@/stores/workflow'
-import { ACTIVE_JOB_STATE_QUERY, runBadgeLabel } from '@/utils/jobState'
+import { ACTIVE_JOB_STATE_QUERY } from '@/utils/jobState'
 import {
   announcesDeliveryReady,
   chatStageForDocument,
@@ -44,7 +44,6 @@ import {
   hasDocumentReview,
   hasRequirementChat,
   inputPageOnBar,
-  navigatesToRunView,
   normalizeChatStage,
   reviewStateFor,
   stepIndexOf,
@@ -434,25 +433,6 @@ async function resumeAfterRestore(): Promise<void> {
 }
 
 /**
- * 从「本方案此刻在跑的任务」里挑出该归位的那一条（票 #70）。
- *
- * 只排除对话（它有自己的一条重连路径，写的是对话预览，不该塞进文档流水线）。
- * 其余一律接：**修复**最优先——它正把某一份整篇重写，用户最可能就在等它。
- *
- * ⚠️ 判「是不是修复」必须经 `fromBackendJobKind`：后端给的是下划线口径 `review_fix`，
- * 前端那个连字符名只在这一处转换（`utils/workflow.ts`）。直接比字符串会永远不命中，
- * 于是优先级悄悄失效、只剩「取第一条」——单任务时看不出，两条并行时就接错。
- *
- * 刻意**不按「当前页是哪个产物」过滤**：刷新时人可能正停在 PRD 页，而在途的是接口文档
- * 的修复；过滤掉就等于既接不回进度、也解不开 #69 的入口禁用。产物对得上这件事，
- * 由 #68 的渲染判据自己回答（`docKind` 与当前页相等时才换成运行视图）。
- */
-function pickInFlightDocJob(jobs: JobStatusSummary[]): JobStatusSummary | null {
-  const docJobs = jobs.filter((job) => job.kind !== 'chat')
-  return docJobs.find((job) => fromBackendJobKind(job.kind) === 'review-fix') ?? docJobs[0] ?? null
-}
-
-/**
  * 打开一份方案并在成功后尝试重连进行中的任务。
  *
  * 一次硬刷新会**从两个入口同时**触发「打开并恢复同一份方案」：
@@ -639,161 +619,45 @@ const versionDrawerOpen = ref(false)
 /** 当前审阅的是哪一份产物；非审阅阶段为 null（抽屉只在审阅页可用） */
 const activeDocKind = computed(() => docKindOfState(viewState.value))
 
-/**
- * 是否有一支**修复**任务在途（票 #69 的入口禁用判据）。
- *
- * 只看任务种类、不看产物：后端顶替判据不含产物，三份产物的入口都得拦。
- * 「在不在跑」由 `runs` 回答，这里不自己读 `activeRun.status`。
- */
-const isFixInFlight = computed(() => runs.isRunningKind('review-fix'))
+/** 运行视图接管、压制位、徽标与修复忙态全部收口在 `stores/runs.ts`（票 #111） */
+const isFixInFlight = computed(() => runs.isFixInFlight)
+const inFlightDocKind = computed(() => runs.inFlightDocKind)
 
-/**
- * 在途的**文档动作**作用在哪一份产物上；没有就为 null（票 #68）。
- *
- * 范围由 `navigatesToRunView` 回答，不在这里手写清单：判据是「这个动作发起时界面会不会
- * 切进运行视图」。真实用户按下的**一键更新**、**按澄清改写**、**AI 自行澄清**都算——
- * 它们和生成、修复一样会跳进那张页，漏掉任何一个都会退化成「切走再切回来什么都没有」。
- *
- * 就地动作（优化）与对话任务不接管：它们本就不切阶段，正文在原来的页上逐字变。
- */
-const inFlightDocKind = computed<DocumentKind | null>(() => {
-  const run = runs.activeRun
-  if (run === null || !runs.hasRunning) return null
-  if (!navigatesToRunView(run.jobKind)) return null
-  return run.docKind
-})
-
-/**
- * 进度条的**可点击范围**：`reachedStepIndex` 之外，再放开「正在生成的那一份」所在的那一格。
- *
- * 不加这一条会出现死胡同：接口文档正在生成、但它的第一版还没落库，`hasApiDocs` 仍为假，
- * 于是「接口文档」这一格在进度条上是灰的。用户只要点一下 PRD 换个页看，就再也点不回
- * 那张正在跑的页了——运行视图只能靠**当前所处的步骤**触发，而那一格偏偏不可点。
- * 「有一支任务正在为这份产物生成」本身就是「这一步已经到过」的证据，放开它是如实的。
- *
- * 只放宽**可点击范围**，不改 `farthestContentStepIndex`：方案列表里的「这份做到哪了」
- * 只该看产物，不能因为「刚开始生成」就自称「已经出了接口文档」。
- */
 const stepReachableIndex = computed(() => {
   const kind = inFlightDocKind.value
   if (kind === null) return reachedStepIndex.value
-  // `stepIndexOf` 找不到那一步时返回 0，`max` 之后等于没放宽——对不含这一格的入口模式是安全的
   return Math.max(reachedStepIndex.value, stepIndexOf(reviewStateFor(kind), store.entryMode))
 })
 
-/**
- * 用户点了「查看当前版本」时立下的**压制位**（票 #68）。
- *
- * 运行视图现在由在途任务兜底渲染，因此「我不要看过程，先读旧版」这个意图必须被记住：
- * 不记的话，兜底渲染会在下一帧把人弹回运行视图，那个出口等于不存在。
- *
- * 存的是「哪个方案的哪一支任务的哪一份产物」而不是一个裸 ID：**是否仍然有效由它自己
- * 算出来**——任务收尾或换了一支 → `jobId` 对不上；切了方案 → `solutionId` 对不上；
- * 离开这份产物 → 那条 `watch` 把它清掉。只有最后一条需要副作用，前两条是纯派生。
- *
- * 它**不落库**：持久化会把一个临时阅读意图升格成配置，而默认落点必须稳定。
- */
-const suppressedFor = ref<{
-  solutionId: number | null
-  docKind: DocumentKind
-  jobId: number
-} | null>(null)
-
-/** 压制位此刻是否仍然有效（同一方案、同一支任务、同一份产物） */
-const isRunViewSuppressed = computed(() => {
-  const suppressed = suppressedFor.value
-  if (suppressed === null || suppressed.solutionId !== solutions.currentId) return false
-  return suppressed.jobId === runs.activeRun?.jobId && suppressed.docKind === activeDocKind.value
-})
-
-// 「任务换了」「切了方案」都由上面的派生自动失效；只有「人离开了这份产物」需要记一笔——
-// 默认落点必须稳定，走了再回来该重新落回运行视图。
 watch(activeDocKind, () => {
-  if (suppressedFor.value !== null && !isRunViewSuppressed.value) suppressedFor.value = null
+  if (
+    runs.suppressedFor !== null &&
+    !runs.isRunViewSuppressedFor(activeDocKind.value, solutions.currentId)
+  ) {
+    runs.clearRunViewSuppression()
+  }
 })
 
-/**
- * 眼下这张页写的是哪一份产物。
- *
- * 生成态与审阅态各有一套反推：优化 / 修复期间可能停在审阅态，而生成 / 改写期间停在
- * 生成态——两种都要能答出「这是哪一份」。
- */
 const runViewDocKind = computed(
   () => activeDocKind.value ?? docKindOfGeneratingState(viewState.value),
 )
 
-/**
- * 眼下这张页上的这一份，是不是正有一支**文档动作**在跑（票 #68）。
- *
- * 「产物对不对得上」在这三处都要用（兜底渲染、出口、压制位），写一遍就够。
- */
 const runInFlightForThisDoc = computed(() => {
   const inFlight = inFlightDocKind.value
   return inFlight !== null && inFlight === runViewDocKind.value
 })
 
-/**
- * 此刻该不该画**运行视图**（票 #68）。
- *
- * 两种情形都算：
- * 1. 界面本来就停在这份文档的生成态（用户刚发起，或任务失败后留在原地看错误）；
- * 2. 界面停在审阅态，但**眼前这一份**正有一支文档动作在跑（修复 / 重审 / 优化 / 改写）
- *    ——这正是「切走再切回来看到的是审阅页、没法知道它做到哪」的那个洞。
- *
- * 第 2 条带两个约束：产物必须**对得上**（一边在修 PRD、一边在看接口文档，那张页不该
- * 被打扰），且用户没有点过「查看当前版本」（压制位）。
- */
-const isRunViewVisible = computed(() => {
-  if (isGeneratingPhase.value) return true
-  return runInFlightForThisDoc.value && !isRunViewSuppressed.value
-})
+const isRunViewVisible = computed(() =>
+  runs.isRunViewVisibleFor(viewState.value, solutions.currentId),
+)
 
-/** 运行视图上的「查看当前版本」：压住兜底渲染，停在审阅页读还没被改写的那一版 */
 function viewCurrentVersion(): void {
-  const kind = inFlightDocKind.value
-  const run = runs.activeRun
-  if (kind === null || run === null) return
-  suppressedFor.value = { solutionId: solutions.currentId, docKind: kind, jobId: run.jobId }
-  goTo(reviewStateFor(kind))
+  const kind = runs.suppressRunView(solutions.currentId)
+  if (kind !== null) goTo(reviewStateFor(kind))
 }
 
-/** 这张运行视图上要不要给「查看当前版本」：只有这份文档确实有动作在跑时才给 */
 const canViewCurrentVersion = computed(() => runInFlightForThisDoc.value)
-
-/**
- * 运行视图是否处于「等待重试」（票 #88）。
- *
- * 判据只看「快照里有没有 `next_run_at`」，不在 computed 里读 `Date.now()`——
- * 那会让这个 computed 没有依赖、永远只在首次求值时算一次。倒计时本身在
- * `GeneratingStage` 里按秒推进（换算在 `@/utils/backoff`），这里只回答「是不是等待态」。
- */
-const isWaitingRetryValue = computed(() => runs.hasRunning && retryAt.value !== null)
-
-/**
- * 运行视图的标题徽标（票 #67）：按动作区分，不把四件事都叫「生成中」。
- *
- * 修复、重审、优化、按澄清改写都不是「生成一份新文档」，混称会让用户以为自己的稿被整篇重做了。
- * 一键更新走的是生成任务（与普通生成同一套请求体，无处可分辨），因此它显示「生成中」——
- * 这是已知的口径缺口，写在 [`ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) §5.11。
- */
-const runViewStatusLabel = computed(() => {
-  // 七态（票 #84）：徽标先看**服务端说这一支在哪个状态**，再按动作细分。
-  // 「取消中」优先于一切动作文案——用户刚按了停止，最想知道的是它停没停。
-  const state = runs.activeRun?.snapshot?.status ?? 'running'
-  const action = runs.isRunningKind('review-fix')
-    ? 'fix'
-    : runs.isRunningKind('review')
-      ? 'review'
-      : runs.isRunningKind('optimize')
-        ? 'optimize'
-        : runs.isRunningKind('clarify') || runs.isRunningKind('auto-clarify')
-          ? 'rewrite'
-          : 'generate'
-  return runBadgeLabel(state, action, {
-    waitingRetry: isWaitingRetryValue.value,
-    cancelling: runs.cancelling,
-  })
-})
+const runViewStatusLabel = computed(() => runs.runViewStatusLabel)
 
 /**
  * 眼前这一份产物是否正在被写。
@@ -953,9 +817,8 @@ watch(
   },
 )
 
-/** 方案切换 / 新建 / 删除时原子清掉外壳级临时态（运行视图压制位、版本抽屉、对话缓冲） */
+/** 方案切换 / 新建 / 删除时原子清掉外壳级临时态（版本抽屉与对话缓冲；压制位已随 runs.detach() 清除） */
 const unbindShellSessionSwitch = solutions.onSessionSwitch(() => {
-  suppressedFor.value = null
   versionDrawerOpen.value = false
   for (const chat of Object.values(chats)) chat.reset()
 })

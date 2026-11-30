@@ -462,6 +462,23 @@
 
 **取舍**：选「模块级注册表 `backend()` / `installBackend()`」而不选 Vue `provide/inject`：Pinia store 与纯工具函数可能在组件作用域外运行，模块级注册表让 store、composable 与单元测试用同一套极简接缝，且 `installBackend` 返回恢复函数确保用例间零串味。
 
+### 5.20 用户端在途任务运行控制器深模块与 6 处运行态缺陷修复（#111）
+
+**目标**：把分散在 `stores/runs.ts`、`services/runSubscriptions.ts`、5 个 `useJob` 实例、`AppV2.vue` 与 `useDocumentPipeline.ts` 9 条复制路径的运行态与订阅逻辑，收敛成单一深模块 `stores/runs.ts` 与声明式任务动作表 `JOB_ACTION_SPECS`，根治 6 处现网运行态缺陷。
+
+**范围（含本期不做）**：
+- 本期做：深化 `frontend/src/stores/runs.ts` 吸收订阅表（删除 `services/runSubscriptions.ts`）、任务发起/重连/游标续读/计时器/取消（删除 `composables/useJob.ts`）以及运行视图接管与压制位逻辑；`runs.detach()` 原子清空连接 + 计时器 + 游标 + 压制位 + 预览；删 `runs.ts` 3 个死符号（`isRunning` / `runOf` / `refineDocKind`）；在 `frontend/src/utils/workflow.ts` 建声明式 `JOB_ACTION_SPECS`，收拢 `useDocumentPipeline.ts` 9 条复制路径并修复 6 处缺陷（A→B→A 游标截断、取消/被取代重审误标审核失败、5 处入口先跳页再拦重入、`applyClarification` 漏清预览、三产物初始阶段漂移、离屏失败提示与全量生成后 `refreshTurns()` 同步归档）。
+- 本期不做：多任务并发双槽运行视图、后端任务子系统物理打包（归 #112 / T7）。
+
+**设计**：
+1. **单一运行控制器（`stores/runs.ts`）**：统一持有 `controllers`（原 `runSubscriptions`）、`timers`、`cursors`、`activeRun`、`preview` 与运行视图压制位（`suppressedFor`）。`start` / `reconnect` / `cancel` / `detach` 全部收口为一处；`detach()` 一次性中止全部 `AbortController`、停全部计时器、清全部游标与压制位并重置预览，切方案 A→B→A 时必从完整快照恢复，不再因残留游标跳过前半段正文。
+2. **声明式任务动作表（`utils/workflow.ts::JOB_ACTION_SPECS`）**：一张表统一声明全部 9 种 `DocKind` 的运行视图接管标志、目标生成阶段、初始 `DocPhase`（三份整篇产物统一 `'outlining'`）、是否产出正文、徽标动作分类、失败文案以及是否归档自身澄清线程；`JOB_KIND_NAVIGATES_TO_RUN_VIEW` 由其派生。
+3. **统一文档任务管线（`useDocumentPipeline.ts::runDocumentJob`）**：严格按「先拦重入 → 清预览 → 切页与初始阶段 → 发起 → 统一终态收口」执行；取消/被取代的重新审核不再调用 `documents.setReviewFailed`（遵守 C-C1）；所有文档任务离屏失败均发统一提示；整篇生成成功后同步 `solutions.refreshTurns()` 与服务端澄清归档对齐。
+
+**契约**：`services/runSubscriptions.ts` 与 `composables/useJob.ts` 已删除；`runs.ts` 不再导出 `isRunning` / `runOf` / `refineDocKind`；`dead-code.spec.ts` 守卫全部任务种类登记在 `JOB_ACTION_SPECS`。
+
+**取舍**：选「`runs.ts` 动作内懒取 `useSolutionsStore()` / `useWorkflowStore()`」而不选新建独立协调者：运行控制器本身就是单槽任务生命周期的真源，动作内懒取既消除 Pinia 初始化环依赖，又免去再叠一层转发壳。
+
 ---
 
 ## 6. 九层摘要表（演进索引）

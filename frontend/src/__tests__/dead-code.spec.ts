@@ -93,10 +93,10 @@ describe('死代码清理', () => {
    * 每一处真正 `job.start('<kind>')` 的调用，且**每一项的分类都要写在这里**：
    * 新增一个任务种类却没碰清单，这条用例就会红。
    */
-  it('运行视图接管清单覆盖每一处 job.start 的任务种类（#68 防再漏）', () => {
+  it('运行视图接管清单覆盖每一处任务发起的任务种类（#68 / #111 防再漏）', () => {
     const kindsStartedInSource = new Set<string>()
     for (const source of [pipelineSource, chatSource]) {
-      for (const match of source.matchAll(/job\.start\(\s*'([^']+)'/g)) {
+      for (const match of source.matchAll(/(?:runDocumentJob|runs\.start)\(\s*'([^']+)'/g)) {
         kindsStartedInSource.add(match[1] ?? '')
       }
     }

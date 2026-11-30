@@ -1,39 +1,27 @@
 /**
- * 在途任务的运行态（本标签页的**唯一一支**）。
+ * 在途任务运行控制器（票 #111 深模块）：本标签页唯一的运行态、订阅、计时器、游标与运行视图接管真源。
  *
- * ## 为什么要有这个 store
- *
- * 从前「有没有任务在跑」是一个全局布尔 `docGenerating`，它同时被当作三件不相干的事用：
- * 渲染归属（这块界面是不是正被写）、重入守卫（能不能再发一次）、**导航闸门**
- * （忙的时候不许切页面）。第三种用法把整个界面锁死了——进度条、底栏「返回」全都点不动，
- * 因为所有跳转都收口在 `workflow.goTo()` 的 `if (busy) return false` 里。
- *
- * 根因是那个布尔**没有归属**：它不说是谁在跑、跑的是哪一份、属于哪个方案。于是「忙」只能
- * 被理解成「整个应用忙」，没法回答「忙的是不是我现在看的这一份」。
- *
- * 这里把它换成一支带身份的运行态：
- *
- * - `jobId` —— 哪一次任务（后端主键，收尾时按它比对，迟到的收尾清不掉新任务的指针）；
- * - `docKind` —— 写哪一份产物（渲染归属与重入守卫都按它判）；
- * - `solutionId` —— 属于哪个方案（切方案时整体退订，回来再重连）。
- *
- * ## 为什么单独开一个 store
- *
- * `stores/solutions.ts` 在切方案时必须先退订、清预览（否则旧任务的流会写进新方案），
- * 但它不能 import `useDocumentPipeline`（`pipeline → solutions` 已经存在，反过来就成环）。
- * 本 store 只依赖 `types` 与 `services/runSubscriptions`，谁都能单向依赖它。
- *
- * ## 为什么 `preview` 不挂在 `activeRun` 里
- *
- * 预览是「界面此刻在显示什么」，任务一旦收尾，它还要继续显示最终结果；而 `activeRun`
- * 收尾后就该清掉身份。两者生命周期不同，硬塞进一个对象反而要在收尾时小心别把正文一起
- * 清掉。因此 `preview` 与 `activeRun` 并列，由同一组动作（`detach` / `clear` /
- * `resetPreview`）负责清理——**归属靠同一个 store，不靠同一个对象**。
+ * 合并并取代此前的 `services/runSubscriptions.ts` 与 5 个分散的 `composables/useJob.ts` 实例，
+ * 以及 `AppV2.vue` 里的运行视图接管/压制位/徽标/恢复挑单逻辑：
+ * - `controllers` / `timers` / `cursors` 全部集中在本 store 内；
+ * - `detach()` 原子中止全部连接 + 停全部计时器 + 清全部游标 + 清压制位 + 重置预览，
+ *   彻底根治切方案 A→B→A 因局部游标未清导致重连跳过前半段正文的缺陷；
+ * - 动作内懒取 `useSolutionsStore()` / `useWorkflowStore()`，避免 Pinia 初始化环依赖。
  */
 
 import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 
+import type {
+  CreateJobPayload,
+  JobStatusSummary,
+  StreamHandlers,
+  StreamResult,
+} from '@/services/api'
+import { backend } from '@/services/backend'
+import { ApiError } from '@/services/errors'
+import { useSolutionsStore } from '@/stores/solutions'
+import { useWorkflowStore } from '@/stores/workflow'
 import type {
   ChatStage,
   DocKind,
@@ -42,35 +30,27 @@ import type {
   JobSnapshot,
   ReviewConclusion,
   RunSummary,
+  ViewState,
 } from '@/types'
+import { runBadgeLabel } from '@/utils/jobState'
+import {
+  docKindOfGeneratingState,
+  docKindOfState,
+  fromBackendJobKind,
+  isGeneratingPhase,
+  JOB_ACTION_SPECS,
+  jobDocumentKind,
+  navigatesToRunView,
+} from '@/utils/workflow'
 
 /** 一次任务的预览态（正文 / 阶段 / 审核结论 / 错误），整体随运行态清理 */
 export interface RunPreview {
-  /** 流式正文（生成中逐字追加，收尾后即最终正文） */
   content: string
-  /** 当前阶段（loading 条） */
   docPhase: DocPhase
-  /** 当前阶段模型的原始输出（审核意见 / 改写稿），只给阶段面板看 */
   stageText: string
-  /**
-   * 大纲文本（`stage_chunk(outlining)` 的累计，票 #91）。
-   *
-   * 与 `stageText` 分开：那个「换阶段即清空」，而大纲是「这份产物定了哪些结构」，
-   * 正文写到一半时用户还要能回头看——它只在开新任务时清。
-   * 不落库：进程信息，刷新后由快照的 `stageText` 补（看不到就看不到，不影响产物）。
-   */
   outlineText: string
-  /**
-   * 正文正在写第几批（票 #93）：`0` / `1` 表示没有发生续写，`2` 起表示「撞上输出上限，
-   * 已自动接着写」。
-   *
-   * 只增不减、只随新任务清：续写期间阶段仍是撰写，进度条与正文缓冲都不重置——
-   * 这条数字是**纯展示**，让「正文还在长」有一个解释，不参与任何判据。
-   */
   continuation: number
-  /** 审核结论；不持久化，刷新即失 */
   review: ReviewConclusion | null
-  /** 生成失败原因（成功时为空串） */
   error: string
 }
 
@@ -79,40 +59,49 @@ export interface RunPointer {
   jobId: number
   jobKind: DocKind
   docKind: DocumentKind | null
-  /**
-   * 对话任务属于哪条线程；文档任务为 null。
-   *
-   * `jobKind='chat'` 只说「这是对话」：四条线程的人设与上下文完全不同，
-   * 没有这一项，重连后就分不清「这轮回复该记到谁头上」。
-   */
   chatStage?: ChatStage | null
 }
 
 /** 一支在途（或刚收尾）的任务 */
 export interface ActiveRun extends RunPointer {
-  /** 任务创建那一刻的方案 id；`null` 表示当时还没有方案（快捷入口） */
   solutionId: number | null
   status: 'running' | 'settled' | 'detached'
   startedAt: number
-  /** 已用时（毫秒）：生成中每秒自增，重连后按服务端值锚定 */
   elapsedMs: number
-  /** 任务收尾摘要（用量汇总） */
   summary: RunSummary | null
-  /** 最近一次收到的快照（供上层判断任务终态） */
   snapshot: JobSnapshot | null
-  /**
-   * 用户已经按下停止、但服务端还没确认收口（票 #84）。
-   *
-   * 它与服务端的 `status='cancelling'` 是**同一件事的两个面**：这里的标记让按钮立刻
-   * 变成「正在取消」并置灰（不等一次网络往返），服务端的快照负责最终事实。收尾时清掉。
-   */
   cancelRequested: boolean
+}
+
+/** 运行视图的临时压制位（「查看当前版本」用） */
+export interface RunViewSuppression {
+  solutionId: number | null
+  docKind: DocumentKind
+  jobId: number
+}
+
+/** `start` 的输入：任务种类 + 各类型各自的字段（`solutionId` 由控制器自动补） */
+export type JobStartInput = Omit<CreateJobPayload, 'kind' | 'solutionId'>
+
+/** 一次任务订阅的结果 */
+export interface JobResult {
+  reply: string
+  ok: boolean
+  aborted: boolean
+  errorCode?: string
+  run: ActiveRun | null
+}
+
+interface ElapsedTimer {
+  handle: ReturnType<typeof setInterval>
+  baseMs: number
+  anchorMs: number
 }
 
 function emptyPreview(): RunPreview {
   return {
     content: '',
-      docPhase: 'idle',
+    docPhase: 'idle',
     stageText: '',
     outlineText: '',
     continuation: 0,
@@ -121,39 +110,63 @@ function emptyPreview(): RunPreview {
   }
 }
 
+function targetDocKindOf(kind: DocKind, input: JobStartInput): DocumentKind | null {
+  return jobDocumentKind(kind) ?? input.docKind ?? null
+}
+
+function isAbortError(caught: unknown): boolean {
+  return (
+    typeof caught === 'object' &&
+    caught !== null &&
+    (caught as { name?: unknown }).name === 'AbortError'
+  )
+}
+
+/**
+ * 从「本方案此刻在跑的任务」里挑出该归位的那一条文档任务（修复最优先，排除对话）。
+ */
+export function pickInFlightDocJob(jobs: JobStatusSummary[]): JobStatusSummary | null {
+  const docJobs = jobs.filter((job) => job.kind !== 'chat')
+  return docJobs.find((job) => fromBackendJobKind(job.kind) === 'review-fix') ?? docJobs[0] ?? null
+}
+
 export const useRunsStore = defineStore('runs', () => {
-  /**
-   * 当前这一支运行态。
-   *
-   * 只留一支：前端正常路径上每个界面只有一个发起入口，同时开两支属于「跨标签页」场景，
-   * 本期的取舍见计划文档「不做的事」——那种情况最坏只是看不到另一支的进度，不会串稿
-   * （正文落哪一份由后端 `doc_kind` 决定）。
-   */
+  /** 当前这一支运行态 */
   const activeRun = ref<ActiveRun | null>(null)
 
   /** 预览态：与运行态分开，收尾后正文还要继续显示 */
   const preview = reactive<RunPreview>(emptyPreview())
 
-  /** 是否有任务在跑（信息性判据；**不再用于导航拦截**） */
-  const hasRunning = computed(() => activeRun.value?.status === 'running')
+  /** 在途订阅数（`start` 与 `reconnect` 可能交叠，用计数防先结束的一路提前归零） */
+  const pendingCalls = ref(0)
 
-  /**
-   * 当前这一支是否**正在取消**（按钮据此显示「正在取消」并置灰，票 #84）。
-   *
-   * 两个来源取并集：用户刚按下（本地标记，零延迟反馈）与服务端快照已经说 `cancelling`。
-   */
+  /** 最近一次任务失败原因；新一轮开始时清空 */
+  const lastError = ref('')
+
+  /** 「查看当前版本」压制位（临时阅读意图，不落库；`detach()` 原子清空） */
+  const suppressedFor = ref<RunViewSuppression | null>(null)
+
+  // ---- 控制器独占的连接 / 计时器 / 游标三张表（原分散在 runSubscriptions 与 5 个 useJob）----
+  const controllers = new Map<number, AbortController>()
+  const timers = new Map<number, ElapsedTimer>()
+  const cursors = new Map<number, number>()
+
+  // ---- 基础派生 ----
+  const hasRunning = computed(() => activeRun.value?.status === 'running')
+  const running = computed(() => pendingCalls.value > 0)
+  const error = computed(() => lastError.value)
+  const phase = computed(() => activeRun.value?.snapshot?.phase ?? '')
+  const runSummary = computed<RunSummary | null>(() => activeRun.value?.summary ?? null)
+  const snapshot = computed<JobSnapshot | null>(() => activeRun.value?.snapshot ?? null)
+  const elapsedMs = computed(() => activeRun.value?.elapsedMs ?? 0)
+  const retryAt = computed<string | null>(() => activeRun.value?.snapshot?.retryAt ?? null)
+
   const cancelling = computed(() => {
     const run = activeRun.value
     if (!run || run.status !== 'running') return false
     return run.cancelRequested || run.snapshot?.status === 'cancelling'
   })
 
-  /**
-   * 可持久化的任务指针：只在**运行中**才有值。
-   *
-   * 收尾后返回 null，是为了避免「刷新后凭一个已经结束的 jobId 去重连」——
-   * 那会让页面卡在一个永远不会再出事件的生成态上。
-   */
   const pointer = computed<RunPointer | null>(() => {
     const run = activeRun.value
     if (!run || run.status !== 'running') return null
@@ -165,62 +178,151 @@ export const useRunsStore = defineStore('runs', () => {
     }
   })
 
-  /** 这支 job 是否仍由本 store 持有（身份的**主判据**） */
+  // ---- 运行视图接管 / 徽标 / 禁用判据（原散在 AppV2.vue）----
+  const isFixInFlight = computed(() => isRunningKind('review-fix'))
+
+  const inFlightDocKind = computed<DocumentKind | null>(() => {
+    const run = activeRun.value
+    if (run === null || !hasRunning.value) return null
+    if (!navigatesToRunView(run.jobKind)) return null
+    return run.docKind
+  })
+
+  const isWaitingRetry = computed(() => hasRunning.value && retryAt.value !== null)
+
+  const runViewStatusLabel = computed(() => {
+    const run = activeRun.value
+    const state = run?.snapshot?.status ?? 'running'
+    const action = run ? JOB_ACTION_SPECS[run.jobKind].badgeAction : 'generate'
+    return runBadgeLabel(state, action, {
+      waitingRetry: isWaitingRetry.value,
+      cancelling: cancelling.value,
+    })
+  })
+
+  function isRunViewSuppressedFor(
+    activeDocKind: DocumentKind | null,
+    solutionId: number | null,
+  ): boolean {
+    const suppressed = suppressedFor.value
+    if (suppressed === null || suppressed.solutionId !== solutionId) return false
+    return suppressed.jobId === activeRun.value?.jobId && suppressed.docKind === activeDocKind
+  }
+
+  function suppressRunView(solutionId: number | null): DocumentKind | null {
+    const kind = inFlightDocKind.value
+    const run = activeRun.value
+    if (kind === null || run === null) return null
+    suppressedFor.value = { solutionId, docKind: kind, jobId: run.jobId }
+    return kind
+  }
+
+  function clearRunViewSuppression(): void {
+    suppressedFor.value = null
+  }
+
+  function isRunViewVisibleFor(viewState: ViewState, solutionId: number | null): boolean {
+    if (isGeneratingPhase(viewState)) return true
+    const activeDocKind = docKindOfState(viewState)
+    const targetDocKind = activeDocKind ?? docKindOfGeneratingState(viewState)
+    const inFlight = inFlightDocKind.value
+    const inFlightHere = inFlight !== null && inFlight === targetDocKind
+    return inFlightHere && !isRunViewSuppressedFor(activeDocKind, solutionId)
+  }
+
+  // ---- 身份判据 ----
   function holds(jobId: number): boolean {
     return activeRun.value?.jobId === jobId
   }
 
-  /** 这支 job 是否仍在跑（迟到的收尾 / 事件一律按它判过期） */
-  function isRunning(jobId: number): boolean {
-    const run = activeRun.value
-    return run?.jobId === jobId && run.status === 'running'
-  }
-
-  /** 当前跑的这支是否正在写 `kind` 这一份产物（渲染归属 / 重入守卫） */
   function isRunningFor(kind: DocumentKind): boolean {
     const run = activeRun.value
     return run?.status === 'running' && run.docKind === kind
   }
 
-  /** 当前跑的这支是否正在替某条**对话线程**生成回复。
-   *
-   * 对话没有产物，判据只能是「线程」：四条线程可以各跑各的，A 在生成不该把 B 的
-   * 输入框也灰掉——这正是从前那个全局布尔 `chatStreaming` 造成的毛病。
-   */
   function isRunningForChat(stage: ChatStage): boolean {
     const run = activeRun.value
     return run?.status === 'running' && run.jobKind === 'chat' && run.chatStage === stage
   }
 
-  /**
-   * 当前跑的这支是不是**某一种动作**（`review-fix` / `review` / `optimize` / …）。
-   *
-   * 「有没有任务在跑」只有这一个 store 说了算（本文件的职责）：调用方不要自己读
-   * `activeRun.status` 再拼一遍，否则「忙」的定义会散到界面里去——那正是本 store 从前
-   * 被拆出来的原因（见文件头）。
-   */
   function isRunningKind(jobKind: DocKind): boolean {
     const run = activeRun.value
     return run?.status === 'running' && run.jobKind === jobKind
   }
 
-  /** 某一份产物的运行态（取不到为 null） */
-  function runOf(kind: DocumentKind): ActiveRun | null {
-    const run = activeRun.value
-    return run && run.docKind === kind ? run : null
+  // ---- 订阅表管理（原 services/runSubscriptions.ts）----
+  function registerSubscription(jobId: number, controller: AbortController): void {
+    const previous = controllers.get(jobId)
+    if (previous && previous !== controller) previous.abort()
+    controllers.set(jobId, controller)
   }
 
-  /**
-   * 新任务开始：登记身份。
-   *
-   * **不在这里清预览**：预览的唯一写入方是 `useDocumentPipeline`，它在发起任务**之前**
-   * 就按产物种类摆好了现场（PRD 要先把空看板建出来，否则首批 `part` 事件无处可落）。
-   * 这里再清一次会把刚建好的看板抹掉，表现是「生成中一片空白」。
-   * 需要清的时候它自己调 `resetPreview()`。
-   *
-   * 若已有一支在跑（正常路径不该发生，重入守卫会挡），后者以新任务为准；
-   * 旧链后续的收尾会因为 `isRunning(oldJobId)` 为假而自动作废——这正是身份判据的价值。
-   */
+  function releaseSubscription(jobId: number, controller: AbortController): void {
+    if (controllers.get(jobId) === controller) controllers.delete(jobId)
+  }
+
+  function isSubscribed(jobId: number): boolean {
+    return controllers.has(jobId)
+  }
+
+  function detachSubscription(jobId: number): void {
+    const controller = controllers.get(jobId)
+    if (!controller) return
+    controllers.delete(jobId)
+    controller.abort()
+  }
+
+  function abortAllSubscriptions(): void {
+    const pending = [...controllers.values()]
+    controllers.clear()
+    for (const controller of pending) controller.abort()
+  }
+
+  // ---- 已用时计时器 ----
+  function stopTimer(jobId: number): void {
+    const timer = timers.get(jobId)
+    if (!timer) return
+    clearInterval(timer.handle)
+    timers.delete(jobId)
+  }
+
+  function stopAllTimers(): void {
+    for (const timer of timers.values()) clearInterval(timer.handle)
+    timers.clear()
+  }
+
+  function startTimer(jobId: number, baseMs = 0): void {
+    stopTimer(jobId)
+    const timer: ElapsedTimer = {
+      handle: setInterval(() => {
+        const live = timers.get(jobId)
+        if (!live) return
+        setElapsed(jobId, live.baseMs + (Date.now() - live.anchorMs))
+      }, 1000),
+      baseMs: Math.max(0, baseMs),
+      anchorMs: Date.now(),
+    }
+    timers.set(jobId, timer)
+    setElapsed(jobId, timer.baseMs)
+  }
+
+  function anchorTimer(jobId: number, serverMs: number): void {
+    const timer = timers.get(jobId)
+    if (!timer) {
+      setElapsed(jobId, serverMs)
+      return
+    }
+    timer.baseMs = Math.max(0, serverMs)
+    timer.anchorMs = Date.now()
+    setElapsed(jobId, timer.baseMs)
+  }
+
+  function settleTimer(jobId: number, totalMs?: number): void {
+    stopTimer(jobId)
+    if (typeof totalMs === 'number') setElapsed(jobId, totalMs)
+  }
+
+  // ---- 状态写入 ----
   function begin(input: {
     jobId: number
     solutionId: number | null
@@ -238,16 +340,9 @@ export const useRunsStore = defineStore('runs', () => {
       snapshot: null,
       cancelRequested: false,
     }
-    // 返回**响应式代理**而不是刚构造的裸对象：计时器与事件回调都拿着这个引用写
-    // `elapsedMs` / `snapshot`，写裸对象只会改到 `ref` 内部的目标，界面永远收不到更新。
     return activeRun.value
   }
 
-  /**
-   * 从快照恢复一支运行态（刷新 / 切回原方案）。
-   *
-   * 只重建身份，不伪造 `elapsedMs` 与 `snapshot`：那两项由随后的首个 `snapshot` 事件补齐。
-   */
   function restore(pointerValue: RunPointer & { solutionId: number | null }): ActiveRun {
     activeRun.value = {
       jobId: pointerValue.jobId,
@@ -262,56 +357,28 @@ export const useRunsStore = defineStore('runs', () => {
       snapshot: null,
       cancelRequested: false,
     }
-    // 同 `begin`：必须返回代理，否则后续写入不会触发更新
     return activeRun.value
   }
 
-  /**
-   * 用后端的 `doc_kind` 校正目标产物。
-   *
-   * 旧快照 / 旧后端没有这个字段时，`restore` 先按 kind 推一个（`prd`/`api-docs`/`prompts`
-   * 能推出来，`optimize`/`clarify` 推不出来）；首个 `snapshot` 到达后以服务端为准补上。
-   */
-  function refineDocKind(jobId: number, docKind: DocumentKind | null): void {
-    const run = activeRun.value
-    if (!run || run.jobId !== jobId) return
-    run.docKind = docKind
-  }
-
-  /**
-   * 记下最近一次快照，并顺手用它的 `docKind` 校正目标产物。
-   *
-   * 只认**同一支**任务：迟到的快照属于已经收尾 / 被顶替的那一支，写进来会让界面
-   * 拿旧任务的进度覆盖当前任务。
-   */
   function applySnapshot(jobId: number, snap: JobSnapshot): void {
     const run = activeRun.value
     if (!run || run.jobId !== jobId) return
     run.snapshot = snap
-    // 空值不覆盖：`restore` 按 kind 推出来的那个猜测在旧后端上就是最好的答案
     if (snap.docKind) run.docKind = snap.docKind
   }
 
-  /** 写入已用时（计时器每秒一跳；快照 / 收尾摘要用它锚定到服务端的权威值） */
-  function setElapsed(jobId: number, elapsedMs: number): void {
+  function setElapsed(jobId: number, ms: number): void {
     const run = activeRun.value
     if (!run || run.jobId !== jobId) return
-    run.elapsedMs = Math.max(0, elapsedMs)
+    run.elapsedMs = Math.max(0, ms)
   }
 
-  /** 写入任务收尾摘要（用量汇总） */
   function setSummary(jobId: number, summary: RunSummary | null): void {
     const run = activeRun.value
     if (!run || run.jobId !== jobId) return
     run.summary = summary
   }
 
-  /**
-   * 记下「用户已经按下停止」（票 #84）。
-   *
-   * 只认同一支任务；返回是否记上了（迟到的点击属于已经结束的那一支，不返回 true）。
-   * 它不改 `status`：任务仍在跑，直到服务端回执说它落成已取消 / 取消中。
-   */
   function requestCancel(jobId: number): boolean {
     const run = activeRun.value
     if (!run || run.jobId !== jobId || run.status !== 'running') return false
@@ -319,7 +386,6 @@ export const useRunsStore = defineStore('runs', () => {
     return true
   }
 
-  /** 收尾：只收**同一支**任务；返回是否真的收了（迟到的收尾返回 false） */
   function settle(jobId: number): boolean {
     const run = activeRun.value
     if (!run || run.jobId !== jobId) return false
@@ -328,12 +394,6 @@ export const useRunsStore = defineStore('runs', () => {
     return true
   }
 
-  /**
-   * 重新接流：把这一支任务拉回「运行中」，并清掉上一轮订阅留下的进度与用量。
-   *
-   * 为什么必须清：用量回执与已用时都是**上一次订阅**看到的东西，留着会让用户以为
-   * 那是本次的；已用时则以快照里的服务端值重新锚定，刷新后显示的是任务的真实耗时。
-   */
   function resume(jobId: number): boolean {
     const run = activeRun.value
     if (!run || run.jobId !== jobId) return false
@@ -346,19 +406,179 @@ export const useRunsStore = defineStore('runs', () => {
     return true
   }
 
+  // ---- 流订阅编排（原 composables/useJob.ts）----
+  function wrapHandlers(jobId: number, handlers: StreamHandlers): StreamHandlers {
+    return {
+      ...handlers,
+      onCursor: (cursor) => {
+        cursors.set(jobId, cursor)
+        handlers.onCursor?.(cursor)
+      },
+      onSnapshot: (snap) => {
+        applySnapshot(jobId, snap)
+        anchorTimer(jobId, snap.elapsedMs)
+        handlers.onSnapshot?.(snap)
+      },
+      onRunSummary: (summary) => {
+        setSummary(jobId, summary)
+        settleTimer(jobId, summary.durationMs)
+        handlers.onRunSummary?.(summary)
+      },
+    }
+  }
+
+  async function subscribeWithResume(
+    jobId: number,
+    handlers: StreamHandlers,
+    signal: AbortSignal,
+  ): Promise<StreamResult> {
+    const startCursor = cursors.get(jobId)
+    for (let attempt = 0; ; attempt += 1) {
+      const cursor = attempt === 0 ? startCursor : cursors.get(jobId)
+      try {
+        const result =
+          cursor === undefined
+            ? await backend().jobs.readStream(jobId, handlers, signal)
+            : await backend().jobs.readStream(jobId, handlers, signal, cursor)
+        cursors.delete(jobId)
+        return result
+      } catch (caught) {
+        if (caught instanceof ApiError || isAbortError(caught)) throw caught
+        const resumeCursor = cursors.get(jobId)
+        if (attempt > 0 || resumeCursor === undefined || resumeCursor === startCursor) throw caught
+      }
+    }
+  }
+
+  function fail(caught: unknown): JobResult {
+    if (isAbortError(caught)) {
+      return { reply: '', ok: false, aborted: true, run: null }
+    }
+    lastError.value = caught instanceof Error ? caught.message : String(caught)
+    const errorCode = caught instanceof ApiError ? caught.code : undefined
+    return { reply: '', ok: false, aborted: false, errorCode, run: null }
+  }
+
   /**
-   * 退订一切：清身份与预览，**不动后端任务**。
-   *
-   * 切方案 / 新建方案时调用；回到原方案由它的快照指针重连（见 `AppV2.resumeAfterRestore`）。
+   * 发起任务：确保方案落库 → 创建后端任务 → 切生成态（若动作表指定）→ 登记运行态 →
+   * 落盘任务指针 → 订阅事件流（断网按游标续读一次）。
+   */
+  async function start(
+    kind: DocKind,
+    input: JobStartInput,
+    handlers: StreamHandlers,
+  ): Promise<JobResult> {
+    // 懒取 store，避免 Pinia 初始化环依赖
+    const solutions = useSolutionsStore()
+    const workflow = useWorkflowStore()
+
+    pendingCalls.value += 1
+    lastError.value = ''
+    let run: ActiveRun | null = null
+
+    try {
+      await solutions.flushPendingSave()
+
+      const created = await backend().jobs.create({
+        kind,
+        solutionId: solutions.currentId,
+        ...input,
+      })
+
+      const target = JOB_ACTION_SPECS[kind].generatingState
+      if (target) workflow.goTo(target)
+
+      run = begin({
+        jobId: created.jobId,
+        solutionId: solutions.currentId,
+        jobKind: kind,
+        docKind: targetDocKindOf(kind, input),
+        chatStage: input.chatStage ?? null,
+      })
+
+      await solutions.flushPendingSave()
+
+      const controller = new AbortController()
+      registerSubscription(created.jobId, controller)
+      startTimer(created.jobId)
+      try {
+        const result = await subscribeWithResume(
+          created.jobId,
+          wrapHandlers(created.jobId, handlers),
+          controller.signal,
+        )
+        return { reply: result.reply, ok: true, aborted: false, run }
+      } finally {
+        releaseSubscription(created.jobId, controller)
+        settleTimer(created.jobId)
+      }
+    } catch (caught) {
+      return { ...fail(caught), run }
+    } finally {
+      pendingCalls.value -= 1
+      if (run) settle(run.jobId)
+    }
+  }
+
+  /** 静默重连既有任务：先收 snapshot 补全正文，再接 live */
+  async function reconnect(jobId: number, handlers: StreamHandlers): Promise<JobResult> {
+    pendingCalls.value += 1
+    lastError.value = ''
+    const run = holds(jobId) ? activeRun.value : null
+
+    try {
+      if (run) resume(jobId)
+      const controller = new AbortController()
+      registerSubscription(jobId, controller)
+      startTimer(jobId)
+      try {
+        const result = await subscribeWithResume(
+          jobId,
+          wrapHandlers(jobId, handlers),
+          controller.signal,
+        )
+        return { reply: result.reply, ok: true, aborted: false, run }
+      } finally {
+        releaseSubscription(jobId, controller)
+        settleTimer(jobId)
+      }
+    } catch (caught) {
+      return { ...fail(caught), run }
+    } finally {
+      pendingCalls.value -= 1
+      settle(jobId)
+    }
+  }
+
+  /** 停止后端任务（`POST /api/jobs/{id}/cancel`） */
+  async function cancel(jobId: number): Promise<boolean> {
+    try {
+      return await backend().jobs.cancel(jobId)
+    } catch (caught) {
+      lastError.value = caught instanceof Error ? caught.message : String(caught)
+      return false
+    }
+  }
+
+  /**
+   * 原子退订一切：中止全部连接 + 停全部计时器 + 清全部游标 + 清压制位 + 清身份与预览。
+   * **不动后端任务**：切方案 / 开新方案 / 删方案时调用；切回原方案时从完整快照无游标重连。
    */
   function detach(): void {
+    abortAllSubscriptions()
+    stopAllTimers()
+    cursors.clear()
+    suppressedFor.value = null
     if (activeRun.value) activeRun.value.status = 'detached'
     activeRun.value = null
     resetPreview()
   }
 
-  /** 连指针一起清（`workflow.reset()` 用） */
+  /** 清空身份、压制位、计时器、游标与预览（`workflow.reset()` 用） */
   function clear(): void {
+    stopAllTimers()
+    cursors.clear()
+    suppressedFor.value = null
     activeRun.value = null
     resetPreview()
   }
@@ -368,30 +588,62 @@ export const useRunsStore = defineStore('runs', () => {
     Object.assign(preview, emptyPreview())
   }
 
+  /** 仅供测试：清空订阅表（不触发 abort） */
+  function resetSubscriptionsForTests(): void {
+    controllers.clear()
+    stopAllTimers()
+    cursors.clear()
+  }
+
   return {
-    // 状态
+    // 状态与派生
     activeRun,
     preview,
     hasRunning,
+    running,
+    error,
+    lastError,
+    phase,
+    runSummary,
+    snapshot,
+    elapsedMs,
+    retryAt,
     cancelling,
     pointer,
+    // 运行视图接管与徽标
+    isFixInFlight,
+    inFlightDocKind,
+    isWaitingRetry,
+    runViewStatusLabel,
+    suppressedFor,
+    isRunViewSuppressedFor,
+    suppressRunView,
+    clearRunViewSuppression,
+    isRunViewVisibleFor,
     // 判据
     holds,
-    isRunning,
     isRunningFor,
     isRunningForChat,
     isRunningKind,
-    runOf,
-    // 动作
+    // 订阅表
+    registerSubscription,
+    releaseSubscription,
+    isSubscribed,
+    detachSubscription,
+    resetSubscriptionsForTests,
+    // 状态动作
     begin,
     restore,
-    refineDocKind,
     applySnapshot,
     setElapsed,
     setSummary,
     settle,
     requestCancel,
     resume,
+    // 生命周期控制器动作
+    start,
+    reconnect,
+    cancel,
     detach,
     clear,
     resetPreview,

@@ -3,12 +3,16 @@ import { storeToRefs } from 'pinia'
 
 import type { StreamHandlers } from '@/services/api'
 import { backend } from '@/services/backend'
-import { useJob } from '@/composables/useJob'
 import { useDocumentsStore } from '@/stores/documents'
-import { useRunsStore, type ActiveRun, type RunPreview } from '@/stores/runs'
+import {
+  useRunsStore,
+  type ActiveRun,
+  type JobResult,
+  type JobStartInput,
+  type RunPreview,
+} from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
 import { useWorkflowStore } from '@/stores/workflow'
-import { isSubscribed } from '@/services/runSubscriptions'
 import type {
   ChatMessage,
   ChatStage,
@@ -46,6 +50,7 @@ import {
   fromBackendKind,
   generatingStateFor,
   hasDocumentReview,
+  JOB_ACTION_SPECS,
   jobDocumentKind,
   normalizeChatStage,
   reviewStateFor,
@@ -339,9 +344,6 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
   // -------------------------------------------------------------------------
   // 生成任务接线（任务生命周期交给 useJob；预览仍由本文件负责，单一出口不变）
   // -------------------------------------------------------------------------
-
-  /** 任务生命周期：创建 / 重连 / 退订 */
-  const job = useJob()
 
   /** 清掉一次生成的临时展示态（正文缓冲 / 错误 / 下游阶段 / 审核结论）。 */
   function resetDocTransient(): void {
@@ -709,23 +711,8 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
 
   /** 本次订阅的终态是不是「取消 / 被取代」（两者都不是失败，见 `settleAbortedDocument`）。 */
   function abortedTerminalState(): 'cancelled' | 'superseded' | null {
-    const status = job.snapshot.value?.status
+    const status = runs.snapshot?.status
     return status === 'cancelled' || status === 'superseded' ? status : null
-  }
-
-  /**
-   * 若这一支以「取消 / 被取代」收尾，就地处理并返回 true（调用方直接 return）。
-   *
-   * 集中成一个入口而不是在每个动作里各抄一遍：四条生成入口 + 三条改写入口的落点规则
-   * 必须一致，抄散之后总有一条会忘了判「被取代」。
-   */
-  async function settleIfAborted(epoch: number): Promise<boolean> {
-    const state = abortedTerminalState()
-    if (state === null) return false
-    const run = runs.activeRun
-    const target = run?.docKind ?? (run ? docKeyForJob(run.jobKind) : 'prd')
-    await settleAbortedDocument(target, state, epoch)
-    return true
   }
 
   /**
@@ -778,53 +765,118 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
    * 判据是**订阅登记表**（按 jobId 记）而不是一个「最近在重连谁」的数字：
    * 后者只能记住最近那一个，切方案后两个任务各重连一次就互相覆盖了。
    */
-  async function reconnectJob(jobId: number): Promise<void> {
-    if (isSubscribed(jobId)) return
-    await reconnectAndSettle(jobId)
+  /** 离屏失败统一补发右上角提示（用户正停在该产物页时由页内错误区直接展示） */
+  function notifyIfOffscreenFailure(target: DocumentKind, label: string, detail: string): void {
+    const lookingAtTarget =
+      docKindOfState(viewState.value) === target ||
+      docKindOfGeneratingState(viewState.value) === target
+    if (!lookingAtTarget) {
+      hooks.onNotice(detail && detail !== label ? `${label}：${detail}` : label)
+    }
   }
 
   /**
-   * 等待重试期间按「停止生成」（票 #88）。
-   *
-   * ## 为什么不能只退订
-   *
-   * 等待态的任务**没有运行时**（执行者已经不在场，恢复器刚把它回排队）。`detach` 只
-   * 中止本地读取、服务端任务照跑——对一条要再等 30 秒的任务来说，等于「按了停止，
-   * 它下一轮照样跑」。所以这里调真正的取消端点，服务端立刻落 `failed + CANCELLED`。
-   *
-   * ## 为什么取消之后还要自己收尾
-   *
-   * 那一条任务没有协程可推事件，取消落库之后订阅端**不会**收到任何后续事件（流挂在
-   * 空的唤醒队列上）。于是：先退订（那一支不再有事件、也不该继续占着运行视图），
-   * 再把用户带回这份文档的审阅页，并留下「任务已取消」的说明。
-   *
-   * 取消没成功（`cancelled === false`）不是错误：那一刻任务刚好已经结束，同样不该
-   * 继续挂在等待态上，所以走同一条落点，只是文案不同。
+   * 全部文档任务的统一终态收口（发起与重连共用，票 #111）：
+   * - `review` 取消/被取代绝不标「审核失败」（C-C1），只回审阅页并给中性提示；
+   * - `producesDoc` 失败走统一离屏提示；
+   * - 整篇生成成功后同步 `dropThreadsFor` + `solutions.refreshTurns()` 与后端归档对齐。
    */
+  async function settleJobOutcome(
+    kind: DocKind,
+    target: DocumentKind,
+    result: JobResult,
+    epochAtStart: number,
+    extraSuccessNotice?: string,
+  ): Promise<void> {
+    if (isStaleRun(result.run) || isExpired(epochAtStart) || result.aborted) return
+    const spec = JOB_ACTION_SPECS[kind]
+    const snap = runs.snapshot
+    const abortedState = abortedTerminalState()
+
+    if (kind === 'review') {
+      if (abortedState !== null) {
+        // C-C1：用户取消或被新任务取代不是「审核失败」，不调用 setReviewFailed
+        const notice = abortedState === 'cancelled' ? '已停止重新审核' : '重新审核已被新任务取代'
+        goTo(reviewStateFor(target))
+        hooks.onNotice(notice)
+        return
+      }
+      const failed = !result.ok || snap?.status === 'failed'
+      const reason = runs.error || snap?.errorMessage || spec.failureLabel
+      settleRereview(target, failed, failed ? reason : undefined)
+      if (failed) notifyIfOffscreenFailure(target, spec.failureLabel, reason)
+      return
+    }
+
+    if (abortedState !== null) {
+      await settleAbortedDocument(target, abortedState, epochAtStart)
+      return
+    }
+
+    if (!result.ok || snap?.status === 'failed') {
+      const reason = runs.error || snap?.errorMessage || spec.failureLabel
+      if (kind === 'optimize') {
+        docError.value = reason
+      } else {
+        await settleFailedDocument(target, reason, epochAtStart)
+      }
+      if (!isExpired(epochAtStart)) {
+        notifyIfOffscreenFailure(target, spec.failureLabel, docError.value || reason)
+      }
+      return
+    }
+
+    finishDoc(kind, result.reply, target, epochAtStart)
+    if (spec.dropsOwnChatThread) {
+      dropThreadsFor(target)
+      // 整篇生成成功收尾时后端已同事务归档对应澄清线程（#105），同步本地轮次镜像
+      void solutions.refreshTurns()
+    }
+    if (extraSuccessNotice) hooks.onNotice(extraSuccessNotice)
+  }
+
+  /**
+   * 声明式统一文档任务发起管线（票 #111）：
+   * 固定顺序：先拦重入 → 清预览 → 按动作表切页与设初始阶段 → `runs.start` → 统一终态收口。
+   */
+  async function runDocumentJob(
+    kind: DocKind,
+    target: DocumentKind,
+    input: JobStartInput,
+    options: { extraSuccessNotice?: string } = {},
+  ): Promise<void> {
+    if (isRunInFlight()) return
+    const spec = JOB_ACTION_SPECS[kind]
+    resetDocTransient()
+    if (spec.navigatesToRunView) {
+      const generating = spec.generatingState ?? generatingStateFor(target)
+      if (generating) goTo(generating)
+    }
+    if (spec.initialPhase) {
+      docPhase.value = spec.initialPhase
+    }
+    const epochAtStart = solutions.sessionEpoch
+    const result = await runs.start(kind, input, handlersForKind(kind, epochAtStart))
+    await settleJobOutcome(kind, target, result, epochAtStart, options.extraSuccessNotice)
+  }
+
+  async function reconnectJob(jobId: number): Promise<void> {
+    if (runs.isSubscribed(jobId)) return
+    await reconnectAndSettle(jobId)
+  }
+
   async function cancelRun(): Promise<void> {
     const run = runs.activeRun
     if (run === null) return
     const epoch = solutions.sessionEpoch
     const jobId = run.jobId
     const target = run.docKind ?? docKeyForJob(run.jobKind)
-    // 先落本地标记：按钮**立刻**变成「正在取消」并置灰。取消是两段的（票 #84）：
-    // 请求只把它推进 cancelling，执行者要等到下一个动作点才确认。不等这个往返，
-    // 用户会以为按钮坏了然后连点。
     runs.requestCancel(jobId)
-    const cancelled = await job.cancel(jobId)
-    // 等待期间用户可能已经切了方案 / 换了任务：那份结果不属于现在这一屏。
+    const cancelled = await runs.cancel(jobId)
     if (isExpired(epoch) || runs.activeRun?.jobId !== jobId) return
-    if (cancelled) {
-      // **不 detach**：这一支还要继续收事件，直到执行者确认收口（run_summary 说
-      // cancelled / superseded）。终态落点由那条链自己的 `settleAbortedDocument`
-      // 处理；这里提前退订会让界面停在「正在取消」再也没有下文。
-      return
-    }
-    // 取消没成功不是错误：任务刚好已经结束，也同样离开等待态，只是文案不同。
-    job.detach()
+    if (cancelled) return
+    runs.detach()
     goTo(reviewStateFor(target))
-    // `goTo` 会清掉错误回显（那是「开始新一轮」的语义）：取消结果必须留在页面上，
-    // 否则用户只看到一份旧正文、不知道自己按的那一下生效了没有。
     docError.value = '这次任务已经结束，无需取消'
   }
 
@@ -893,49 +945,13 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     }
     resetDocTransient()
 
-    // 重连也是一次独立订阅：代次必须在发起之前定格，并沿这条链一路带着走
     const epochAtStart = solutions.sessionEpoch
-    const { ok, aborted, reply, run } = await job.reconnect(jobId, handlersForKind(kind, epochAtStart))
-    // 重连期间会话被换掉、或这一支已被别的任务顶替：这次结果属于别人，不写错误、不落稿。
-    // `aborted` 是**本地主动退订**（切方案 / 开新方案 / 删方案）：同样没有错误可报，
-    // 只判 `ok` 会把「用户自己走开」渲染成「生成失败」。
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    const snap = job.snapshot.value
-    // 闸门二：**以服务端权威的快照再核一次种类**。走到这里说明上面按指针/阶段推出的是
-    // 一份文档，但服务端说这其实是别的任务（快照的 `kind` 是任务行的原始值）。此时必须
-    // 停手：继续往下就是 `finishDoc`，会把「不是这份产物」的正文写进工作副本，并把
-    // 「已生成完毕」的提示打到用户脸上——不报错，只是内容错了。
+    const result = await runs.reconnect(jobId, handlersForKind(kind, epochAtStart))
+    if (isStaleRun(result.run) || isExpired(epochAtStart) || result.aborted) return
+    const snap = runs.snapshot
     const serverKind = snap === null ? null : fromBackendJobKind(snap.kind)
     if (serverKind !== null && serverKind !== kind) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点与文案必须与 failed 分开。
-    const abortedState = abortedTerminalState()
-    if (kind === 'review') {
-      // 重审不产出正文：收尾只有「回审阅页 + 让面板反映这次结果」两件事，
-      // 与刚点下去那条路共用 `settleRereview`（同一份收尾逻辑只有一个落点）。
-      // 成功时结论已随 `review` 事件写进文档记录，`onRunSummary` 还会再拉一次对齐。
-      if (abortedState !== null) {
-        settleRereview(
-          target,
-          true,
-          abortedState === 'cancelled' ? '任务已取消' : '任务已被新任务取代',
-        )
-        return
-      }
-      settleRereview(target, !ok || snap?.status === 'failed')
-      return
-    }
-    if (abortedState !== null) {
-      await settleAbortedDocument(target, abortedState, epochAtStart)
-      return
-    }
-    if (!ok) {
-      await settleFailedDocument(target, job.error.value || '生成失败', epochAtStart)
-    } else if (snap?.status === 'failed') {
-      await settleFailedDocument(target, snap.errorMessage || '生成失败', epochAtStart)
-    } else {
-      // 落点由 `finishDoc` 自己决定：优化留在原审阅页，生成 / 澄清都回到那份文档的审阅页
-      finishDoc(kind, reply, target, epochAtStart)
-    }
+    await settleJobOutcome(kind, target, result, epochAtStart)
   }
 
   /**
@@ -969,148 +985,33 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     return summary.value !== null
   }
 
-  /**
-   * 生成 PRD：请求体里只有「这次要不要复核」，需求与澄清历史由后端按方案取。
-   *
-   * 走 `prd` 任务（spec #51 / 票 #54）：上游是方案上的结构化摘要 / 自由文本需求 /
-   * 需求澄清线程，前端不再把自己手里那份副本递过去——上游刚改过时，那份副本可能
-   * 已经落后一版了。
-   */
+  /** 生成 PRD */
   async function generatePrd(): Promise<void> {
-    if (isRunInFlight()) return
     if (!hasPrdInput()) return
-    // 重新生成 PRD **不再删除下游**：旧的接口文档 / 提示词会留着，并在收尾后由后端
-    // 按 `derived_from` 的指纹比较标成「可能已过期」。因此这里不清本地副本，
-    // 交给收尾的 `documents.reload()` 把 stale 标记拉回来。
-    resetDocTransient()
-    // 阶段条立即亮起（大纲是最先的一步）：别让用户在等后端 `stage` 事件时盯着空白
-    docPhase.value = 'outlining'
-    // 代次在**发起之前**定格：这条链的 handlers、await 之后的判断与 `finishDoc` 全都用它
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
-      'prd',
-      { reviewEnabled: reviewEnabledForJob() },
-      handlersForKind('prd', epochAtStart),
-    )
-    // 订阅期间会话被换掉、或这一支已被别的任务顶替：成功 / 失败都不要再写回本文件的状态。
-    // `aborted` 见 `reconnectAndSettle` 的同名判断：主动退订不是失败，不该弹红字。
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      // 失败：后端可能已经把已生成的内容落成一版部分完成（#85），落点由它决定
-      await settleFailedDocument('prd', job.error.value || 'PRD 生成失败', epochAtStart)
-      return
-    }
-    finishDoc('prd', reply, 'prd', epochAtStart)
-    // 只作废 PRD 自己的澄清线程；下游正文还在，它们的线程继续有效
-    dropThreadsFor('prd')
+    await runDocumentJob('prd', 'prd', { reviewEnabled: reviewEnabledForJob() })
   }
 
-  /**
-   * 生成接口文档：上游是后端按方案取到的 PRD 当前版本（票 #54），
-   * 团队接口规范由技能包全量注入，无需前端检索确认。
-   */
+  /** 生成接口文档 */
   async function generateApiDocs(): Promise<void> {
-    if (isRunInFlight()) return
-    // 提示词不再删除：重新生成接口文档后，它只会被标成 stale（见 generatePrd 的说明）
-    resetDocTransient()
-    // 先把阶段条点亮：整篇生成是最长的一步，等后端 `stage` 事件到达才显示的话，
-    // 用户在这段时间里只看到一片空白（后端随后会补发同一条 writing 事件，幂等）
-    docPhase.value = 'writing'
-    // 同 `generatePrd`：代次在发起之前定格，供本次订阅的回调与收尾使用
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
-      'api-docs',
-      // 快捷流程一遍过：整篇生成完就收，不审也不改（见 `reviewEnabledForJob`）
-      { reviewEnabled: reviewEnabledForJob() },
-      handlersForKind('api-docs', epochAtStart),
-    )
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      await settleFailedDocument('api-docs', job.error.value || '接口文档生成失败', epochAtStart)
-      return
-    }
-    finishDoc('api-docs', reply, 'api-docs', epochAtStart)
-    // 只作废接口文档自己的线程；提示词还在，它的线程继续有效
-    dropThreadsFor('api-docs')
+    await runDocumentJob('api-docs', 'api-docs', { reviewEnabled: reviewEnabledForJob() })
   }
 
-  /**
-   * 生成提示词套件：上游是后端按方案取到的 PRD 当前版本与**可选**的接口文档
-   * （票 #54）。前端不再指定「拿哪一份正文当上游」——那正是双真源的入口。
-   *
-   * 调用方只需保证「此刻确实有可用的材料」（各自的按钮可用条件已经这么做，
-   * 材料也随方案快照先落库，见 `useJob.start` 里的 `flushPendingSave`）。
-   */
+  /** 生成提示词套件 */
   async function generatePrompts(): Promise<void> {
-    if (isRunInFlight()) return
-    resetDocTransient()
-    // 与接口文档同理：阶段条立即亮起，别让用户在整篇生成期间盯着空白
-    docPhase.value = 'writing'
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
-      'prompts',
-      { reviewEnabled: reviewEnabledForJob() },
-      handlersForKind('prompts', epochAtStart),
-    )
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      await settleFailedDocument('prompts', job.error.value || '提示词生成失败', epochAtStart)
-      return
-    }
-    finishDoc('prompts', reply, 'prompts', epochAtStart)
-    // 新一版提示词 = 它自己的旧澄清线程作废
-    dropThreadsFor('prompts')
+    await runDocumentJob('prompts', 'prompts', { reviewEnabled: reviewEnabledForJob() })
   }
 
-  /**
-   * 优化指定文档（按用户指令）。
-   *
-   * `content` 由审阅区传入，可能包含用户尚未保存的编辑；必须以它为准，
-   * 否则优化结果会把用户刚改的内容覆盖掉。
-   *
-   * **必须带 `docKind`**：`optimize` 这个种类只说明「做了一件优化」，后端要落库还得知道
-   * 「优化的是哪一份」。漏传的后果不是报错，而是后端**拒绝落库**（宁可本次不写，也不猜
-   * 一个默认值写错位置）。
-   *
-   * 目标是**当前审阅页的那一份**——判据取 `viewState` 而不是某个「当前正在处理的文档」
-   * 内存变量：那个变量只在生成流程里被写入，用户打开一份旧方案直接点「AI 优化」时它还是
-   * 初值 `'prd'`，于是接口文档的优化结果会被写进 PRD（见那处修复）。
-   */
+  /** 优化当前审阅页文档（就地流式，不切页，带版本锁） */
   async function optimizeCurrentDocument(content: string, instruction: string): Promise<void> {
-    if (isRunInFlight()) return
     if (!content.trim() || !instruction.trim()) return
     const target = docKindOfState(viewState.value)
     if (!target) return
-
-    resetDocTransient()
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
-      'optimize',
-      {
-        document: content,
-        instruction,
-        docKind: target,
-        // 版本锁（票 #81）：这一版是用户眼前正文的版本号。收尾时若生成任务已经推进了
-        // 当前版本，后端拒绝覆盖并让任务失败（「正文已被更新，请刷新后重试」）。
-        expectedVersionNo: documents.versionNoOf(target),
-      },
-      handlersForKind('optimize', epochAtStart),
-    )
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      // 优化失败：保留原文档，错误已写入 docError
-      docError.value = job.error.value || '优化失败'
-      return
-    }
-    finishDoc('optimize', reply, target, epochAtStart)
+    await runDocumentJob('optimize', target, {
+      document: content,
+      instruction,
+      docKind: target,
+      expectedVersionNo: documents.versionNoOf(target),
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -1184,7 +1085,6 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
    * 在产物暂时缺席时可能指向一条点不动的线程，而屏幕上那时显示的是另一条。
    */
   async function applyClarification(): Promise<void> {
-    if (isRunInFlight()) return
     const target = documentKindOfChatStage(activeChatTab.value)
     if (!target) return
     const document = documents.contentOf(target)
@@ -1192,29 +1092,12 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     const history = chatHistoryOf(activeChatTab.value)
     if (history.length === 0) return
 
-    // 阶段先于任务切（理由见上）；`goTo` 顺带清空上一轮的流式缓冲 / 错误 / PRD 三段预览
-    goTo(generatingStateFor(target) ?? 'generating-prd')
-
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
+    await runDocumentJob(
       'clarify',
-      // 对话不随请求下发：后端按 `docKind` 定位那条澄清线程自己读（票 #54）。
-      // 这里只用本地镜像做「有没有聊过」的前置判断，聊过就够发任务了。
-      // `expectedVersionNo` 是版本锁（#81）：改写会覆盖当前正文，版本对不上就拒绝。
+      target,
       { document, docKind: target, expectedVersionNo: documents.versionNoOf(target) },
-      handlersForKind('clarify', epochAtStart),
+      { extraSuccessNotice: `已按澄清结果更新 ${titleOf(target)}` },
     )
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      // 改写失败：留在生成视图，由 `GeneratingStage` 的错误区展示原因（后端失败不覆写正文）
-      docError.value = job.error.value || '按澄清结果改写失败'
-      return
-    }
-    // 落点（回到那份文档的审阅页）由 `finishDoc` 负责；对话留在 `messages` 里，可再回去补充
-    finishDoc('clarify', reply, target, epochAtStart)
-    hooks.onNotice(`已按澄清结果更新 ${titleOf(target)}`)
   }
 
   /**
@@ -1241,17 +1124,15 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     await optimizeCurrentDocument(payload.content, payload.instruction)
   }
 
-  /** 审阅页「生成接口文档」入口：接口规范由技能包注入，直接进入生成态 */
+  /** 审阅页「生成接口文档」入口：先拦重入再切页（由 `runDocumentJob` 统一保证） */
   async function handleGenerateApiDocs(): Promise<void> {
     if (!documents.contentOf('prd').trim()) return
-    goTo('generating-api-docs')
     await generateApiDocs()
   }
 
-  /** 审阅页「生成提示词套件」入口：接口文档完成后才能生成，先切到生成中状态再生成 */
+  /** 审阅页「生成提示词套件」入口：先拦重入再切页（由 `runDocumentJob` 统一保证） */
   async function handleGeneratePrompts(): Promise<void> {
     if (!documents.contentOf('api-docs').trim()) return
-    goTo('generating-prompts')
     await generatePrompts()
   }
 
@@ -1279,213 +1160,58 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     }
   }
 
-  /**
-   * 审阅页「AI 自行澄清」：让 AI 替用户把剩余待确认问题逐条拍板，并直接改写正文。
-   *
-   * 与「按澄清结果改写」的区别只有**谁作答**：那条要求用户先聊出结论，这条由模型按
-   * 最保守的行业默认值自行决策（提示词见后端 `AUTO_CLARIFY_PROMPT`，前端只递清单数据）。
-   *
-   * 为什么先切到 `generating-<kind>` 再发任务：它要跑几十秒且输出整篇正文，留在审阅页
-   * 只能干等。复用生成态那条流式预览，用户至少能看到字在往下走。
-   * ⚠️ `goTo` 必须在 `job.start` **之前**：先切到生成视图，再让这次发起成为唯一发起
-   * （重入由 `isRunInFlight()` 挡，`goTo` 不因忙拒绝跳转）。
-   */
+  /** 审阅页「AI 自行澄清」 */
   async function autoClarify(): Promise<void> {
-    if (isRunInFlight()) return
     const target = docKindOfState(viewState.value)
     if (!target) return
     const content = documents.contentOf(target)
     const items = documents.pendingItemsOf(target)
     if (!content.trim() || items.length === 0) return
-    const generating = generatingStateFor(target)
-    if (!generating) return
 
-    resetDocTransient()
-    goTo(generating)
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
-      'auto-clarify',
-      {
-        document: content,
-        pendingItems: items,
-        docKind: target,
-        // 版本锁（#81）：改写会覆盖当前正文，版本对不上就拒绝覆盖。
-        expectedVersionNo: documents.versionNoOf(target),
-      },
-      handlersForKind('auto-clarify', epochAtStart),
-    )
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      docError.value = job.error.value || 'AI 自行澄清失败'
-      return
-    }
-    finishDoc('auto-clarify', reply, target, epochAtStart)
+    await runDocumentJob('auto-clarify', target, {
+      document: content,
+      pendingItems: items,
+      docKind: target,
+      expectedVersionNo: documents.versionNoOf(target),
+    })
   }
 
-  /**
-   * 审阅页「重新审核」：起一个**只审不改**的任务，回来只刷新结论。
-   *
-   * 三处与其它动作同形、一处不同：
-   *
-   * - 先 `isRunInFlight()` 拦重入，再 `goTo(generating-<kind>)`，最后 `job.start`——
-   *   顺序不能换：先切到生成视图，再让这次发起成为唯一发起（`goTo` 不因忙拒绝跳转，
-   *   重入是上面那道显式守卫挡的）；
-   * - 载荷只带 `docKind`：被审的正文与比对用的上游都由服务端从库里取（C-R3），
-   *   前端不再递正文——递了就是第二个真源；
-   * - 收尾**不看 `reply`**：重审不产出正文，`finishDoc` 那条「把正文写回工作副本」的
-   *   路径对它不成立；
-   * - 成败都回审阅页：这次动作的唯一结果就是「结论面板上那一条」，留在生成页只剩一片
-   *   空白。失败时把「这次没跑成」记在文档 store 上，面板显示「审核失败」。
-   */
+  /** 审阅页「重新审核」 */
   async function rereview(): Promise<void> {
-    if (isRunInFlight()) return
     const target = docKindOfState(viewState.value)
     if (!target) return
-    // 没有正文就没有可审的东西：面板的可用条件已经挡了一道，这里再兜一层
     if (!documents.contentOf(target).trim()) return
-    const generating = generatingStateFor(target)
-    if (!generating) return
 
-    resetDocTransient()
-    goTo(generating)
-    const epochAtStart = solutions.sessionEpoch
-    const { ok, aborted, run } = await job.start(
-      'review',
-      { docKind: target },
-      handlersForKind('review', epochAtStart),
-    )
-    // 会话被换掉、或这一支已被别的任务顶替：这次结果属于别人，不写状态、不导航
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：重审被取消 / 被取代也只是「没审成」，不该冒充失败原因。
-    const abortedState = abortedTerminalState()
-    if (abortedState !== null) {
-      settleRereview(
-        target,
-        true,
-        abortedState === 'cancelled' ? '任务已取消' : '任务已被新任务取代',
-      )
-      return
-    }
-    settleRereview(target, !ok)
+    await runDocumentJob('review', target, { docKind: target })
   }
 
-  /**
-   * 「重新审核」的收尾——**唯一一处**：无论这次是刚点下去的、还是刷新后重连上来的，
-   * 成败都从这里回到审阅页，结果只落在结论面板上。
-   *
-   * 三件事按这个顺序：
-   *
-   * 1. **没跑成就标记失败**（`documents.setReviewFailed`）：重审的唯一产出就是判定，
-   *    没审成不能留成「未审核」，更不能拿上一条结论冒充本次结果；后端同时把失败时间
-   *    落库（`review_failed_at`），刷新后从文档记录读回来，仍是「审核失败（时间）」；
-   * 2. **清掉 PRD 看板**：重审不产出正文，看板若还留着，看起来像一份「生成了一半的稿」；
-   * 3. **回审阅页**：留在生成页只剩一片空白（这次没有正文可长）。
-   *
-   * 失败原因写进 `docError`（面板只说明「审核失败」，为什么由这里说）。
-   *
-   * `failed` 由调用方给出而不是在这里判 `ok`：重连路径上「流读完了、任务终态却是
-   * failed」也是失败（例如正文在审的过程中被改过），那时 `ok` 仍是 `true`。
-   */
   function settleRereview(target: DocumentKind, failed: boolean, message?: string): void {
     if (failed) documents.setReviewFailed(target)
     goTo(reviewStateFor(target))
-    if (failed) docError.value = message ?? job.error.value ?? '重新审核失败'
+    if (failed) docError.value = message ?? runs.error ?? '重新审核失败'
   }
 
-  /**
-   * 审阅页「修复」：按当前版本的结论**重写整篇**，由后端追加一个新版本。
-   *
-   * 与 `rereview` 同形（拦重入 → 切生成态 → 起任务 → 收尾回审阅页），差别有三处：
-   *
-   * - **载荷仍只有 `docKind`**：被修的正文、那条结论、上游材料（PRD 全文 / PRD + 接口文档 /
-   *   需求输入与两条澄清线程）全由服务端从库里取（C-R3）。前端递任何一份都会复活双真源；
-   * - **收尾要看 `reply`**：修复产出的是新正文，必须像生成一样写回工作副本（`finishDoc`）。
-   *   重审不产出正文，所以它不走这条路；
-   * - **失败留在生成态**：改写失败时后端**不动库**（正文与版本都还是原样），错误由
-   *   生成页的错误区说明——与「按澄清改写 / AI 自行澄清」同一条口径。
-   *
-   * 重审失败**不是失败**（那是后端的事）：任务照旧成功，只是结论留空；后端把失败时间
-   * 记在 `review_failed_at` 上，界面显示「审核失败（时间）」，可以再点一次「重新审核」补上。
-   */
+  /** 审阅页「修复」：按当前版本的结论重写整篇，由后端追加新版本 */
   async function fixDocument(): Promise<void> {
-    if (isRunInFlight()) return
     const target = docKindOfState(viewState.value)
     if (!target) return
-    // 修复的起点就是「有问题」那条结论：面板已按它把关，这里再兜一层，
-    // 免得一次迟到的点击发出一个注定被 400 的请求
     if (documents.reviewOf(target)?.verdict !== 'revise') return
-    const generating = generatingStateFor(target)
-    if (!generating) return
 
-    resetDocTransient()
-    // 阶段先于任务切：先切到生成视图，再让这次发起成为唯一发起。
-    // `goTo` 不因「有任务在跑」拒绝跳转——重入是开头那道 `isRunInFlight()` 挡的
-    goTo(generating)
-    // 整篇重写是最长的一步：先把阶段条点亮，别让用户在等后端 `stage` 事件时盯着空白
-    docPhase.value = 'writing'
-    const epochAtStart = solutions.sessionEpoch
-    const { reply, ok, aborted, run } = await job.start(
-      'review-fix',
-      { docKind: target },
-      handlersForKind('review-fix', epochAtStart),
-    )
-    // 会话被换掉、或这一支已被别的任务顶替：这次结果属于别人，不写状态、不导航
-    if (isStaleRun(run) || isExpired(epochAtStart) || aborted) return
-    // 七态（票 #84）：取消 / 被取代不是失败，落点必须与 failed 分开。
-    if (await settleIfAborted(epochAtStart)) return
-    if (!ok) {
-      // 修复是**整篇重写**（后端按 `review_fix` 追加版本），因此失败时也可能留下一版
-      // 部分完成：由 `settleFailedDocument` 决定是否带用户去看那份可用正文（#85）。
-      await settleFailedDocument(target, job.error.value || '按结论修复失败', epochAtStart)
-      // 人已经不在这一份的页上了：错误只写在 `docError` 里他看不见（那一页没渲染），
-      // 等于「点了修复、任务炸了、界面什么也没说」。这种情况补一句提示。
-      // 而停在这一份的审阅页 / 运行视图时，错误由那两页自己显示，不必再弹一次。
-      const lookingAtTarget =
-        docKindOfState(viewState.value) === target ||
-        docKindOfGeneratingState(viewState.value) === target
-      if (!lookingAtTarget) hooks.onNotice(`按结论修复失败：${docError.value}`)
-      return
-    }
-    // 成功：落点（回这份文档的审阅页）与「写回新正文」都由 `finishDoc` 负责；
-    // 结论由随后的 `documents.reload()` 拉回（后端在广播 `run_summary` 之前就写好了）
-    finishDoc('review-fix', reply, target, epochAtStart)
+    await runDocumentJob('review-fix', target, { docKind: target })
   }
 
-  /**
-   * 我有 PRD入口：用用户贴入的 PRD 直接生成提示词套件。
-   *
-   * 刻意不把这份 PRD 交付给文档 store：那是「本工具生成的 PRD」的位置，混进用户
-   * 自带的内容会让进度、完成条件与下载列表都失真。它只作为本次生成的输入存在。
-   */
+  /** 我有 PRD 入口：用用户贴入的 PRD 直接生成提示词套件 */
   async function handleGeneratePromptsFromDebugPrd(): Promise<void> {
-    // ⚠️ 这一处按入口键判断**不能改成读表**：登记表记的是「资料」（步骤、落页、布尔、
-    // 完成所需文档、文案、录入字段），没有「哪个按钮归哪个处理器」这一列；这里问的是
-    // 「这个处理器是不是被自己那一页调起来的」——那是键身份，不是配置。硬凑一列只会
-    // 造出一个单一消费者、语义靠猜的列。
     if (entryMode.value !== 'prompt-debug') return
     if (!debugPrdText.value.trim()) return
-    goTo('generating-prompts')
     await generatePrompts()
   }
 
-  /**
-   * 双粘贴入口：用用户贴入的 PRD（+ 可选的接口文档）生成提示词套件。
-   *
-   * 与 `handleGeneratePromptsFromDebugPrd` 同源，只多一份材料。这两份正文**先随方案
-   * 快照落库**（`pastePairInput` → 方案状态列），再交给后端按方案取——任务请求体里
-   * 不再带正文（票 #54），`useJob.start` 里的 `flushPendingSave` 保证「点了就有」。
-   *
-   * 同样**不把它们写进文档 store**：那是「本工具生成的产物」的位置，混进用户自带的
-   * 内容会让进度、完成条件与下载列表都失真。它们只作为本次生成的输入存在。
-   */
+  /** 双粘贴入口：用用户贴入的 PRD（+ 可选接口文档）生成提示词套件 */
   async function handleGeneratePromptsFromPair(): Promise<void> {
-    // 同上：这是「处理器归不归这一页」的键身份判断，登记表没有也不该有这一列。
     if (entryMode.value !== 'prd-and-api-paste') return
     const { prd } = pastePairInput.value
     if (!prd.trim()) return
-    goTo('generating-prompts')
     await generatePrompts()
   }
 
@@ -1610,9 +1336,6 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     // 判据读登记表的 `input.stateField` 列（`requirementIsFreeText`），不再按入口字面量分支。
     if (requirementIsFreeText.value) {
       if (!quickInput.value.requirements.trim()) return
-      // ⚠️ `goTo` 必须在 `generatePrd` 之前：先切到生成视图，再让这次发起成为唯一发起
-      // （重入由 `isRunInFlight()` 挡，`goTo` 不因忙拒绝跳转）
-      goTo('generating-prd')
       await generatePrd()
       return
     }
@@ -1662,7 +1385,7 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
    * 回填卡住主流程。
    */
   async function confirmSummaryDiff(): Promise<void> {
-    if (summarySyncing.value) return
+    if (summarySyncing.value || isRunInFlight()) return
 
     if (pendingSummary.value) {
       summary.value = pendingSummary.value
@@ -1671,7 +1394,6 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     pendingSummary.value = null
     summaryChanges.value = []
 
-    goTo('generating-prd')
     await generatePrd()
   }
 
@@ -1730,9 +1452,9 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
   reviewConclusion,
   reviewFailedAt,
   reviewVersionNo,
-  elapsedMs: job.elapsedMs,
+  elapsedMs: computed(() => runs.elapsedMs),
   // 失败退避（#88）：等待重试时的「最早可再领走时刻」；null = 没在等
-  retryAt: job.retryAt,
+  retryAt: computed(() => runs.retryAt),
     summaryChanges,
     summarySyncing,
     summarySyncError,

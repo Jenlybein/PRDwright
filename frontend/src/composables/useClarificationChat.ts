@@ -1,9 +1,7 @@
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
 
-import { useJob } from '@/composables/useJob'
 import type { StreamHandlers } from '@/services/api'
-import { isSubscribed } from '@/services/runSubscriptions'
 import { useRunsStore } from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
 import { useWorkflowStore } from '@/stores/workflow'
@@ -90,7 +88,6 @@ export function useClarificationChat(hooks: ChatHooks, options: ClarificationCha
   const store = useWorkflowStore()
   const solutions = useSolutionsStore()
   const runs = useRunsStore()
-  const job = useJob()
   const state = storeToRefs(store)
   const { summary, messages } = state
   const { stage, profileKey } = options
@@ -214,7 +211,7 @@ export function useClarificationChat(hooks: ChatHooks, options: ClarificationCha
     runs.resetPreview()
     // 代次在**发起之前**定格：这一轮结果只属于这一份会话
     const epoch = solutions.sessionEpoch
-    const result = await job.start(
+    const result = await runs.start(
       'chat',
       {
         chatStage: stage,
@@ -237,7 +234,7 @@ export function useClarificationChat(hooks: ChatHooks, options: ClarificationCha
       runs.preview.content = ''
       // 七态（票 #84）：取消不是失败，收尾也是「正常读完」，所以不能落到下面的红字
       // 分支；这里补一句白话说清「为什么没有回复」——用户按了停止就得看见它生效了。
-      const terminal = job.snapshot.value?.status
+      const terminal = runs.snapshot?.status
       if (terminal === 'cancelled') hooks.onNotice('已停止生成')
       else if (terminal === 'superseded') hooks.onNotice('这一轮已被新任务取代')
       return
@@ -248,7 +245,7 @@ export function useClarificationChat(hooks: ChatHooks, options: ClarificationCha
     if (result.run !== null && !runs.holds(result.run.jobId)) return
     // 保留失败原因，但清掉预览正文——它已经在轮次里了，留着会与列表里的那条重复
     runs.preview.content = ''
-    runs.preview.error = job.error.value || '生成失败'
+    runs.preview.error = runs.error || '生成失败'
   }
 
   /**
@@ -338,12 +335,12 @@ export function useClarificationChat(hooks: ChatHooks, options: ClarificationCha
     // 触发路径（路由解析、登录态探测），它们各自 `await` 一串请求后都可能走到这里；
     // 没有这道闸，后一路会把前一路掐掉，前一路以 `AbortError` 收场——而它其实已经把
     // 半截内容接回来了。用户看到的就是「内容好好的，却报『接回上一轮对话失败』」。
-    if (isSubscribed(jobId)) return
+    if (runs.isSubscribed(jobId)) return
     // 有反馈才可诊断：接回是一段看不见的动作，静默失败与「没接回」在界面上长得一样
     hooks.onNotice('正在接回上一轮的回复…')
     // 代次同样在发起之前定格：重连可能跑很久，期间用户完全可能开新任务
     const epoch = solutions.sessionEpoch
-    const result = await job.reconnect(jobId, streamHandlers(epoch))
+    const result = await runs.reconnect(jobId, streamHandlers(epoch))
     // 会话已经换人：这一轮接回来的内容属于上一份会话，界面此刻显示的是别的东西
     if (solutions.sessionEpoch !== epoch) return
     await solutions.refreshTurns()
@@ -358,7 +355,7 @@ export function useClarificationChat(hooks: ChatHooks, options: ClarificationCha
     if (result.aborted) return
     // 只是「登记过」不够：这一支可能已经被更晚的任务顶替，结论不该写到新任务脸上
     if (!runs.holds(jobId)) return
-    runs.preview.error = job.error.value || '接回上一轮对话失败'
+    runs.preview.error = runs.error || '接回上一轮对话失败'
   }
 
   /** 清空对话相关的临时状态（含错误提示） */

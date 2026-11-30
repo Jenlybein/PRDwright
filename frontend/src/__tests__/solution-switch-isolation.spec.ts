@@ -6,7 +6,6 @@ import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend
 let fake: FakeBackendClient
 let restoreBackend: (() => void) | null = null
 
-import { isSubscribed, register, resetForTests } from '../services/runSubscriptions'
 import { useRunsStore } from '../stores/runs'
 import { useSolutionsStore } from '../stores/solutions'
 import { useWorkflowStore } from '../stores/workflow'
@@ -94,13 +93,11 @@ beforeEach(() => {
   restoreBackend = installBackend(fake)
   vi.useFakeTimers()
   vi.clearAllMocks()
-  // 订阅登记表是模块级单例：跨用例残留会让「是否已退订」这类断言失去意义
-  resetForTests()
-
   setActivePinia(createPinia())
   workflow = useWorkflowStore()
   solutions = useSolutionsStore()
   runs = useRunsStore()
+  runs.resetSubscriptionsForTests()
 
   fake.solutions.list.mockResolvedValue([])
   fake.solutions.delete.mockResolvedValue(undefined)
@@ -118,7 +115,7 @@ function startRun(jobId = 42): AbortController {
   runs.begin({ jobId, solutionId: 1, jobKind: 'prd', docKind: 'prd' })
   runs.preview.content = '# 订单系统 PRD\n\n## 一、背景'
   const controller = new AbortController()
-  register(jobId, controller)
+  runs.registerSubscription(jobId, controller)
   return controller
 }
 
@@ -135,7 +132,7 @@ describe('切方案时退订在途任务', () => {
     await solutions.openSolution(2)
 
     expect(controller.signal.aborted).toBe(true)
-    expect(isSubscribed(42)).toBe(false)
+    expect(runs.isSubscribed(42)).toBe(false)
     expect(runs.activeRun).toBeNull()
     expect(runs.hasRunning).toBe(false)
     expect(runs.preview.content).toBe('')
@@ -149,7 +146,7 @@ describe('切方案时退订在途任务', () => {
 
     // 旧任务收尾前又推来一帧快照 / 一次收尾：身份已经不在，必须原样丢弃
     runs.applySnapshot(42, jobSnapshot({ liveBuffer: '## 二、功能清单' }))
-    expect(runs.isRunning(42)).toBe(false)
+    expect(runs.holds(42) && runs.hasRunning).toBe(false)
     expect(runs.settle(42)).toBe(false)
     expect(runs.preview.content).toBe('')
   })
@@ -184,7 +181,7 @@ describe('切方案时退订在途任务', () => {
     await solutions.remove(9)
 
     expect(controller.signal.aborted).toBe(false)
-    expect(runs.isRunning(42)).toBe(true)
+    expect(runs.holds(42) && runs.hasRunning).toBe(true)
     expect(runs.preview.content).not.toBe('')
   })
 })
@@ -262,7 +259,7 @@ describe('回到原方案时重建运行态', () => {
 
     // 旧订阅必须摘掉（否则重新订阅时两路 SSE 会往同一份预览里交错写）
     expect(previous.signal.aborted).toBe(true)
-    expect(isSubscribed(42)).toBe(false)
+    expect(runs.isSubscribed(42)).toBe(false)
     // 但**刚重建的运行态**必须还在：顺序若反过来（先恢复再退订），这一支会被一起摘掉，
     // 表现是「切回来以后再也不重连」——比切走时不退订更难查
     expect(runs.activeRun?.jobId).toBe(42)

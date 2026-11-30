@@ -14,6 +14,7 @@ import type {
   ChatMessage,
   ChatStage,
   DocKind,
+  DocPhase,
   DocumentKind,
   EntryMode,
   PastePairInput,
@@ -825,39 +826,127 @@ export function isGeneratingPhase(state: ViewState): boolean {
   return state.startsWith('generating-')
 }
 
+/** 运行视图标题徽标的动作分类（与 `utils/jobState.ts::runBadgeLabel` 对齐） */
+export type RunBadgeAction = 'fix' | 'review' | 'optimize' | 'rewrite' | 'generate'
+
 /**
- * 这个**任务种类**发起时，界面会不会切进**运行视图**（`generating-*`）。
+ * 声明式任务动作表（票 #111）：全部 9 种 `DocKind` 的行为规格单真源。
  *
- * 这是「运行视图跟随在途任务」那条兜底判据的唯一依据（见 `ARCHITECTURE.md` §5.11）：
- * 用户按下某个动作后界面跳进了运行视图，说明他此刻想看的就是它；被打断之后，落点必须
- * 能回到同一张页。反过来，**就地动作**不切阶段、正文在审阅页上逐字变，把它们也接管
- * 会把过期黄条与「一键更新」一起顶掉。
- *
- * ⚠️ **新增一个任务种类时必须来这里登记**，否则漏掉的那个动作就会退化成
- * 「切走再切回来什么也看不见」——`一键更新`（走生成任务）与 `按澄清改写` 都曾这样漏过。
- * `dead-code.spec.ts` 里有一条守卫盯着这里与 `job.start(...)` 的调用点是否对得上。
+ * 合并了此前分散在 `JOB_KIND_NAVIGATES_TO_RUN_VIEW`、`useJob.GENERATING_STATE`、
+ * `AppV2.runViewStatusLabel` 以及 `useDocumentPipeline` 9 条复制路径里的隐式差异。
  */
-export const JOB_KIND_NAVIGATES_TO_RUN_VIEW: Record<DocKind, boolean> = {
-  // 三种整篇生成：发起即 `goTo(generating-<产物>)`。`一键更新` 也是它们（同一套请求体）
-  prd: true,
-  'api-docs': true,
-  prompts: true,
-  // 澄清改写 / AI 自行澄清：先切生成态再发任务（见 `applyClarification` / `autoClarify`）
-  clarify: true,
-  'auto-clarify': true,
-  // 只审不改：同样先切生成态再发任务（见 `rereview`）
-  review: true,
-  // 按结论修复：整篇重写，调用方自己切到那份产物的生成态（见 `fixDocument`）
-  'review-fix': true,
-  // 就地流式：审阅页不切走，正文逐字变，界面靠 `docPhase` / 忙碌态回答「在做什么」
-  optimize: false,
-  // 对话就地生成：用户本来就在对话页
-  chat: false,
+export interface JobActionSpec {
+  /** 发起该任务时，界面是否切进运行视图（并在切走后由运行视图兜底接管） */
+  readonly navigatesToRunView: boolean
+  /** 若固定对应某一生成态阶段则填写，否则为 `null`（由调用方按目标 `docKind` 推算或不切页） */
+  readonly generatingState: ViewState | null
+  /** 发起后立刻点亮的阶段条初始阶段；`null` 表示不预设阶段 */
+  readonly initialPhase: DocPhase | null
+  /** 该任务是否产出文档正文（`review` 与 `chat` 为 false） */
+  readonly producesDoc: boolean
+  /** 运行视图标题徽标的动作分类 */
+  readonly badgeAction: RunBadgeAction
+  /** 失败兜底文案（同时用于离屏失败提示） */
+  readonly failureLabel: string
+  /** 整篇生成成功后是否同步归档/作废该产物自己的澄清线程并 `refreshTurns()` */
+  readonly dropsOwnChatThread: boolean
 }
 
-/** 这个任务种类在途时，运行视图该不该接管（见 {@link JOB_KIND_NAVIGATES_TO_RUN_VIEW}） */
+export const JOB_ACTION_SPECS: Record<DocKind, JobActionSpec> = {
+  prd: {
+    navigatesToRunView: true,
+    generatingState: 'generating-prd',
+    initialPhase: 'outlining',
+    producesDoc: true,
+    badgeAction: 'generate',
+    failureLabel: 'PRD 生成失败',
+    dropsOwnChatThread: true,
+  },
+  'api-docs': {
+    navigatesToRunView: true,
+    generatingState: 'generating-api-docs',
+    initialPhase: 'outlining',
+    producesDoc: true,
+    badgeAction: 'generate',
+    failureLabel: '接口文档生成失败',
+    dropsOwnChatThread: true,
+  },
+  prompts: {
+    navigatesToRunView: true,
+    generatingState: 'generating-prompts',
+    initialPhase: 'outlining',
+    producesDoc: true,
+    badgeAction: 'generate',
+    failureLabel: '提示词生成失败',
+    dropsOwnChatThread: true,
+  },
+  clarify: {
+    navigatesToRunView: true,
+    generatingState: null,
+    initialPhase: null,
+    producesDoc: true,
+    badgeAction: 'rewrite',
+    failureLabel: '按澄清结果改写失败',
+    dropsOwnChatThread: false,
+  },
+  'auto-clarify': {
+    navigatesToRunView: true,
+    generatingState: null,
+    initialPhase: null,
+    producesDoc: true,
+    badgeAction: 'rewrite',
+    failureLabel: 'AI 自行澄清失败',
+    dropsOwnChatThread: false,
+  },
+  review: {
+    navigatesToRunView: true,
+    generatingState: null,
+    initialPhase: null,
+    producesDoc: false,
+    badgeAction: 'review',
+    failureLabel: '重新审核失败',
+    dropsOwnChatThread: false,
+  },
+  'review-fix': {
+    navigatesToRunView: true,
+    generatingState: null,
+    initialPhase: 'writing',
+    producesDoc: true,
+    badgeAction: 'fix',
+    failureLabel: '按结论修复失败',
+    dropsOwnChatThread: false,
+  },
+  optimize: {
+    navigatesToRunView: false,
+    generatingState: null,
+    initialPhase: null,
+    producesDoc: true,
+    badgeAction: 'optimize',
+    failureLabel: '优化失败',
+    dropsOwnChatThread: false,
+  },
+  chat: {
+    navigatesToRunView: false,
+    generatingState: null,
+    initialPhase: null,
+    producesDoc: false,
+    badgeAction: 'generate',
+    failureLabel: '对话失败',
+    dropsOwnChatThread: false,
+  },
+}
+
+/** 派生自 {@link JOB_ACTION_SPECS}：这个任务种类在途时，运行视图是否接管 */
+export const JOB_KIND_NAVIGATES_TO_RUN_VIEW: Record<DocKind, boolean> = Object.fromEntries(
+  (Object.keys(JOB_ACTION_SPECS) as DocKind[]).map((kind) => [
+    kind,
+    JOB_ACTION_SPECS[kind].navigatesToRunView,
+  ]),
+) as Record<DocKind, boolean>
+
+/** 这个任务种类在途时，运行视图该不该接管（见 {@link JOB_ACTION_SPECS}） */
 export function navigatesToRunView(kind: DocKind): boolean {
-  return JOB_KIND_NAVIGATES_TO_RUN_VIEW[kind]
+  return JOB_ACTION_SPECS[kind].navigatesToRunView
 }
 
 /**

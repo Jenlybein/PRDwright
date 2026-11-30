@@ -86,8 +86,7 @@ describe('身份与指针', () => {
     expect(runs.isRunningFor('api-docs')).toBe(true)
     // 正在生成接口文档时，PRD 这一份并不忙：「生成 PRD」不该被一起灰掉
     expect(runs.isRunningFor('prd')).toBe(false)
-    expect(runs.runOf('api-docs')?.jobId).toBe(12)
-    expect(runs.runOf('prd')).toBeNull()
+    expect(runs.activeRun?.jobId).toBe(12)
   })
 })
 
