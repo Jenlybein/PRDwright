@@ -920,4 +920,14 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 管理端全量离线回归：`cd frontend_admin && npm run build && npm run test:unit` → **14 文件 / 131 passed / 0 failed**，`vue-tsc --build` + `vite build` 通过。
    - 文档终检：`backend/tests/test_closeout_docs.py` 全绿；总票 #107 旗下 T1~T8 全部 8 张票落地收官。
 
+### 16.10 双轴代码评审修复收口（PR #122 及二轮评审收口）
+
+1. **一轮双轴评审修复（PR #122，`dccbed6`）**：修复 `stream_reply.py` 异步生成器早退 `GeneratorExit` 抛 `RuntimeError`；消除全管线共享 KV 前缀尾消息重复注入长文；`count_admins_for_update()` 增加 `is_active` 过滤并让 `auth_service.set_admin()` 走行锁、`admin_service.list_users()` 提走 `day_start_utc()` 避开嵌套借连接；补全 `doc_outline.py` / `document_service.py` / `jobs/inputs.py` 到 `PRODUCT_SPECS` 登记表、删死包装并缓存 Anthropic 适配器类；`test_layering.py` 升为 `.rglob("*.py")` 覆盖 `services/jobs/`；前端补齐双击与切方案 `sessionEpoch`/`detachGeneration` 守卫并清理文档过时引用。
+2. **二轮双轴评审收口**：
+   - `document_review.stream_review_and_rewrite` 对截断/非法 JSON 严格按 C-R1 落「未审成」（`review=None, attempted=True`，不写假通过）；
+   - `ProductSpec.missing_rules_fallback` 贯通部署级前缀与尾消息降级，技能包缺失时尾消息不再误称「已完整注入」；提取 `document_review` 与 `document_service` 共用消息组装器并删 `_prd_prompt` 死参数、合并 `doc_outline` 查表；
+   - `jobs/inputs.py` 为 `clarify` 改写单独落 `clarify_history` 而不覆写需求线程 `history`，保持无 `requirement` 线程方案的 KV 前缀字节对齐；`generate_prompts_stream` 兼容仅传 `solution_context.api_docs_content`；
+   - 清理孤儿导入与中段 `import`、修正审计告警文案与过时 docstring，前端 `runs.ts` 异常分支补 `sessionEpoch` 守卫防止旧方案错误串写 `lastError`；同步文档与路线图。
+
+
 

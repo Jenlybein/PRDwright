@@ -526,6 +526,9 @@ export const useRunsStore = defineStore('runs', () => {
         settleTimer(created.jobId)
       }
     } catch (caught) {
+      if (solutions.sessionEpoch !== epoch) {
+        return { reply: '', ok: false, aborted: true, run }
+      }
       return { ...fail(caught), run }
     } finally {
       if (gen === detachGeneration) {
@@ -537,6 +540,8 @@ export const useRunsStore = defineStore('runs', () => {
 
   /** 静默重连既有任务：先收 snapshot 补全正文，再接 live */
   async function reconnect(jobId: number, handlers: StreamHandlers): Promise<JobResult> {
+    const solutions = useSolutionsStore()
+    const epoch = solutions.sessionEpoch
     const gen = detachGeneration
     pendingCalls.value += 1
     lastError.value = ''
@@ -559,6 +564,9 @@ export const useRunsStore = defineStore('runs', () => {
         settleTimer(jobId)
       }
     } catch (caught) {
+      if (solutions.sessionEpoch !== epoch) {
+        return { reply: '', ok: false, aborted: true, run }
+      }
       return { ...fail(caught), run }
     } finally {
       if (gen === detachGeneration) {

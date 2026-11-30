@@ -31,7 +31,6 @@ from typing import Any
 from backend.core.clock import utc_now
 from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
-from backend.core.request_context import current_request_id
 from backend.repositories.account_repo import AccountDataRepository
 from backend.repositories.admin_repo import AdminStatsRepository, AuditRepository, UserUsage
 from backend.repositories.auth_repo import (
@@ -50,6 +49,7 @@ from backend.repositories.log_repo import LogRepository
 from backend.repositories.quota_repo import QuotaRepository
 from backend.services import auth_service, export_service, jobs, quota_service
 from backend.services.auth_service import User
+from backend.services.runtime_config_service import record_audit
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +63,6 @@ _INVITE_MAX = 32
 # ----------------------------------------------------------------------
 # 审计
 # ----------------------------------------------------------------------
-
-
-from backend.services.runtime_config_service import record_audit
 
 # 内部沿用旧名：本文件多处调用写作 `_audit(...)`，共享唯一实现消除重复。
 _audit = record_audit

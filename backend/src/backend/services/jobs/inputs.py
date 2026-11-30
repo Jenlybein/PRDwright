@@ -152,7 +152,9 @@ def resolve_runtime_inputs(
         return _prompts_inputs(owner_id, solution_id)
     if kind == "clarify":
         shared = _shared_solution_inputs(owner_id, solution_id)
-        shared["history"] = _clarify_history(owner_id, solution_id, doc_kind)
+        # 保留 `shared["history"]` 为需求澄清线程（与其余动作的方案级前缀字节对齐），
+        # 本轮待落稿的目标文档澄清对话单独放在 `clarify_history`。
+        shared["clarify_history"] = _clarify_history(owner_id, solution_id, doc_kind)
         return shared
     if kind in ("optimize", "auto_clarify"):
         return _shared_solution_inputs(owner_id, solution_id)
@@ -261,7 +263,7 @@ def _review_inputs(
 
     上游材料按三份产物各自的口径取（C-R3：只来自服务端）：
 
-    - PRD → 结构化摘要 / 自由文本需求 + 需求澄清历史（按章重审要拿它核对「有没有编造」）；
+    - PRD → 结构化摘要 / 自由文本需求 + 需求澄清历史（整篇重审要拿它核对「有没有编造」）；
     - 接口文档 → PRD 当前版本全文（其次方案上的录入文本）；
     - 提示词 → PRD 与接口文档当前版本全文（其次方案上的录入文本）。
 

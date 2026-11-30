@@ -345,4 +345,37 @@ describe('T2 (#111): 运行控制器深模块与 6 处运行态缺陷回归', ()
     expect(runs.activeRun).toBeNull()
     expect(fake.jobs.readStream).not.toHaveBeenCalled()
   })
+
+  it('Code Review 二轮回归: 切换方案后旧方案 jobs.create 晚到拒绝不得污染新方案的 runs.lastError', async () => {
+    const workflow = useWorkflowStore()
+    const solutions = useSolutionsStore()
+    const documents = useDocumentsStore()
+    const runs = useRunsStore()
+    const pipeline = useDocumentPipeline({ onNotice: vi.fn() })
+
+    workflow.chooseEntry('structured')
+    workflow.summary = SUMMARY
+    await solutions.flushPendingSave()
+    documents.setLocal('prd', '# PRD')
+    workflow.goTo('review-prd')
+
+    let rejectCreate!: (reason: Error) => void
+    fake.jobs.create.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectCreate = reject
+        }),
+    )
+
+    const pendingRun = pipeline.handleGenerateApiDocs()
+    await flushPromises()
+
+    // 切走方案后旧请求才拒绝
+    await solutions.startNew()
+    rejectCreate(new Error('旧方案请求超时'))
+    await pendingRun
+
+    expect(runs.lastError).toBe('')
+    expect(runs.error).toBe('')
+  })
 })

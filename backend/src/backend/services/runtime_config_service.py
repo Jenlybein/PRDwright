@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 
 def record_audit(actor: User, action: str, target: str = "", detail: str = "") -> None:
-    """写一条后台配置审计日志（失败降级告警，不拖垮配置写入）。"""
+    """写一条管理后台操作审计日志（失败降级告警，不拖垮业务写入）。"""
     try:
         with session_scope() as session:
             AuditRepository(session).record(
@@ -67,7 +67,7 @@ def record_audit(actor: User, action: str, target: str = "", detail: str = "") -
             )
     except Exception:  # noqa: BLE001 - 审计失败不能连累业务操作
         logger.warning(
-            "配置操作审计写入失败",
+            "管理员操作审计写入失败",
             extra={"event": "admin.audit_failed", "action": action, "target": target},
             exc_info=True,
         )

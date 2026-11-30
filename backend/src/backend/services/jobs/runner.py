@@ -759,8 +759,7 @@ def reap_orphans() -> None:
 
 
 # ----------------------------------------------------------------------------
-# 事件处理（内存运行时更新 / 合并写 / 收尾 / 快照）已按职责拆到
-# `job_runtime_events` / `job_finalize` / `job_snapshot`——只搬家，函数体未改。
+# 事件处理（内存运行时更新 / 合并写 / 收尾 / 快照）收口在同包 `stream` / `finalize`。
 # ----------------------------------------------------------------------------
 
 
@@ -827,7 +826,7 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
     if kind == "clarify":
         return svc.apply_clarification_stream(
             document=request.get("document", "") or "",
-            history=request.get("history") or None,
+            history=request.get("clarify_history") or request.get("history") or None,
             doc_kind=target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
