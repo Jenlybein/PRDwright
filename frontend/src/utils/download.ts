@@ -43,12 +43,10 @@ export function downloadFile(
   downloadBlob(new Blob([content], { type: mimeType }), filename)
 }
 
-/** 支持的文档类型 → 文件名中使用的类型名 */
-export const DOC_TYPE_LABELS = {
-  prd: 'PRD',
-  'api-docs': '接口文档',
-  prompts: '提示词套件',
-} as const
+import { DOCUMENT_TITLES } from '@/utils/workflow'
+
+/** 支持的文档类型 → 文件名中使用的类型名（复用全仓唯一表） */
+export const DOC_TYPE_LABELS = DOCUMENT_TITLES
 
 /** 文档类型 */
 export type DocType = keyof typeof DOC_TYPE_LABELS

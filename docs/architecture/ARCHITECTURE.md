@@ -443,7 +443,24 @@
    - 删除 `/api/conversation/start-stream` 与 `/api/conversation/continue-stream` 路由与请求模型，并在 OpenAPI 守卫中锁定；`question_config.json` 统一经 `conversation_service.load_questions_config()` 读取。
    - `ConversationService` 彻底无状态：每轮直接吃 `chat_turns` 历史，删除 `_conversations` 内存表、`SESSION_NOT_FOUND` 重试与运行期 `ChatSessionRepository` 读写。
 
-**取舍**：选「`DocumentService` 统一经 `get_service()` 访问、删除 10 个同名模块包装」而不选保留包装：包装与类方法签名重复维护，曾直接导致 2026-11-18 线上 502（类方法被删而模块包装仍在）。 ---
+**取舍**：选「`DocumentService` 统一经 `get_service()` 访问、删除 10 个同名模块包装」而不选保留包装：包装与类方法签名重复维护，曾直接导致 2026-11-18 线上 502（类方法被删而模块包装仍在）。
+
+### 5.19 用户端后端客户端真接缝与方案会话原子化（#110）
+
+**目标**：消除用户端服务层的循环引用、多份重复协议工具与 ~200 行死对话流代码，建立模块级 `BackendClient` 真接缝以替换测试中的 28 处 `vi.mock` 与手抄假错误类；把重复的防抖单飞保存器与方案会话切换收口为原子原语，修掉摘要回填跨方案串台并瘦身 `AppV2.vue` 与 `stores/workflow.ts`。
+
+**范围（含本期不做）**：
+- 本期做：拆出内部传输层 `frontend/src/services/http.ts`（axios + 401 + SSE + 唯一 `extractBackendMessage`）与编解码层 `frontend/src/services/codec.ts`（唯一 `toBackendKind` / `parsePendingItems` / `SolutionStatePayload` 编解码与通用 `describeJobError`）；删除 `api.ts` 零调用的 `startConversationStream` / `continueConversationStream`；新增 `frontend/src/services/backend.ts`（`backend()` / `installBackend()` / `resetBackend()`）与测试共享内存适配器 `frontend/src/__tests__/support/fakeBackend.ts`，移除全部服务层 `vi.mock` 与重复假错误类；抽出 `frontend/src/utils/singleFlightSaver.ts` 替换 `solutions.ts` / `documents.ts` 重复保存器；收口方案会话切换（`openSolution` / `startNew` / `remove` / `flushAll` + 会话切走回调钩子），给 `runSummarySync` 补 `sessionEpoch` 守卫；统一文档标题表 `DOCUMENT_TITLES`，`AppV2.vue` 去掉回调倒灌与重复错误 watcher，`workflow.ts` 删 6 个 `runs` 浅转发。
+- 本期不做：运行控制器深度重写与 6 处运行态缺陷修复（归 #111 / T2）。
+
+**设计**：
+1. **服务分层与真接缝**：`http.ts` 与 `codec.ts` 下沉为基础层（无反向依赖）；`authService.ts` / `solutionService.ts` / `documentService.ts` / `api.ts` 成为纯 HTTP 适配器；所有错误类收口 `services/errors.ts`（旧模块再导出保持兼容）。`services/backend.ts` 持有模块级 `BackendClient` 注册表，默认装配 HTTP 适配器，所有 store / composable / `AppV2` 统一经 `backend()` 调后端。测试通过 `installBackend(createFakeBackend())` 注入内存有状态适配器，不再用 `vi.mock` 伪造服务模块。
+2. **防抖单飞保存器**：`utils/singleFlightSaver.ts` 封装定时器、脏位、`changeEpoch` 与单飞串行链，`solutions.ts`（1500ms）与 `documents.ts`（800ms）共用同一实现。
+3. **方案会话原子化**：`solutions.ts` 新增 `flushAll()` 与会话切走清理顺序（先冲盘 → 退订运行态 → 升 `sessionEpoch` → 清版本抽屉/闸门①/压制位 → 加载/恢复，且 `openSolution` 在每个 `await` 后校验 `sessionEpoch` 防并发覆盖）；`useDocumentPipeline.runSummarySync` 挂 `sessionEpoch` 守卫防止切方案串台；`AppV2.vue` 改为监听 `solutions.currentId` 同步路由、合并三处错误提示 watcher，移除 `setCreatedHandler` / `setOpenedHandler` 回调倒灌。
+
+**契约**：`frontend/src/utils/workflow.ts` 导出唯一 `DOCUMENT_TITLES`；`frontend/src/stores/workflow.ts` 不再暴露 `activeJobId` / `activeJobKind` / `activeJobDocKind` / `activeChatStage` / `hasActiveRun` / `busy` 6 个浅转发（消费方直读 `runs`）；`frontend/src/services/api.ts` 不再导出 `startConversationStream` / `continueConversationStream`；`frontend/src/__tests__/` 下所有服务层单测与集成测试不再使用 `vi.mock` 替换 `services/{api,authService,solutionService,documentService}`。
+
+**取舍**：选「模块级注册表 `backend()` / `installBackend()`」而不选 Vue `provide/inject`：Pinia store 与纯工具函数可能在组件作用域外运行，模块级注册表让 store、composable 与单元测试用同一套极简接缝，且 `installBackend` 返回恢复函数确保用例间零串味。
 
 ---
 

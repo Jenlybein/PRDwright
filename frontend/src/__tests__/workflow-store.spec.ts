@@ -60,8 +60,8 @@ describe('useWorkflowStore', () => {
     })
     store.goTo('form')
     expect(store.viewState).toBe('form')
-    // 「忙」仍是事实（界面要据此表现），只是不再兼任闸门
-    expect(store.busy).toBe(true)
+    // 「忙」仍是事实（界面要据此表现，归 runs 管理），只是不再兼任闸门
+    expect(useRunsStore().hasRunning).toBe(true)
 
     // 文档生成在跑时同理
     useRunsStore().clear()
@@ -497,8 +497,8 @@ describe('useWorkflowStore', () => {
     const fresh = useWorkflowStore()
     fresh.reset()
     fresh.applySnapshot(snapshot)
-    expect(fresh.activeJobId).toBe(7)
-    expect(fresh.activeJobKind).toBe('prd')
+    expect(useRunsStore().pointer?.jobId).toBe(7)
+    expect(useRunsStore().pointer?.jobKind).toBe('prd')
   })
 
   it('reset 清掉任务指针，避免刷新后重连一个已结束的任务', () => {
@@ -507,8 +507,7 @@ describe('useWorkflowStore', () => {
 
     store.reset()
 
-    expect(store.activeJobId).toBeNull()
-    expect(store.activeJobKind).toBeNull()
+    expect(useRunsStore().pointer).toBeNull()
   })
 })
 

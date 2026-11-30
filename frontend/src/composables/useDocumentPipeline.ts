@@ -1,9 +1,9 @@
-import { computed, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 
-import { syncSummaryFromConversation, type StreamHandlers } from '@/services/api'
+import type { StreamHandlers } from '@/services/api'
+import { backend } from '@/services/backend'
 import { useJob } from '@/composables/useJob'
-import { fetchDeliveryZip } from '@/services/documentService'
 import { useDocumentsStore } from '@/stores/documents'
 import { useRunsStore, type ActiveRun, type RunPreview } from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
@@ -39,6 +39,7 @@ import {
   chatStageForDocument,
   docKindOfGeneratingState,
   docKindOfState,
+  documentHeadingOf,
   documentKindOfChatStage,
   entrySpecForDisplay,
   fromBackendJobKind,
@@ -867,7 +868,7 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     // 有指针就听指针的（`doc_kind` 是后端权威，`optimize`/`clarify` 也能答），
     // 没有才退回按 `viewState` 反推。
     const pointer = runs.pointer
-    const kind = pointer?.jobKind ?? store.activeJobKind ?? kindFromViewState()
+    const kind = pointer?.jobKind ?? kindFromViewState()
     // 对话**不该**走到这里：它有自己的重连路径（把增量写进 `runs.preview`、
     // 收尾重新拉轮次，见 `useClarificationChat.reconnect`）。真走到了说明调用方
     // 分流错了——直接放弃，绝不把对话事件写进文档预览（那会表现为「刷新后流式全丢」，
@@ -1527,24 +1528,15 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
   /** 表单返回按钮的文案，与 `backFromForm` 的落点保持一一对应 */
   const formBackLabel = computed(() => (messages.value.length > 0 ? '返回对话' : '返回入口'))
 
-  /** 当前审阅阶段对应的文档标题 */
+  /** 当前审阅或生成阶段对应的文档标题（复用 `utils/workflow.ts` 唯一表） */
   const activeDocTitle = computed(() => {
-    const map: Record<string, string> = {
-      'generating-prd': 'PRD 文档',
-      'review-prd': 'PRD 文档',
-      'generating-api-docs': '接口文档',
-      'review-api-docs': '接口文档',
-      'generating-prompts': '提示词套件',
-      'review-prompts': '提示词套件',
-    }
-    return map[viewState.value] ?? '文档'
+    const kind = docKindOfState(viewState.value) ?? docKindOfGeneratingState(viewState.value)
+    return kind ? documentHeadingOf(kind) : '文档'
   })
 
-  /** 这份产物的展示名；澄清与审阅共用一套说法，不各写一份 */
+  /** 这份产物的展示名；澄清与审阅共用一套说法 */
   function titleOf(kind: DocumentKind): string {
-    if (kind === 'api-docs') return '接口文档'
-    if (kind === 'prompts') return '提示词套件'
-    return 'PRD 文档'
+    return documentHeadingOf(kind)
   }
 
   /** 当前审阅阶段对应的文档正文（非生成态） */
@@ -1595,7 +1587,7 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     const id = documents.solutionId
     if (id === null) return
     try {
-      const blob = await fetchDeliveryZip(id)
+      const blob = await backend().documents.fetchDeliveryZip(id)
       const productName = summary.value?.product_name ?? quickInput.value.productName
       downloadBlob(blob, buildBundleFilename(productName))
     } catch (error) {
@@ -1639,22 +1631,28 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
   async function runSummarySync(): Promise<void> {
     if (!summary.value) return
 
+    const epoch = solutions.sessionEpoch
     summarySyncing.value = true
     summarySyncError.value = ''
     summaryChanges.value = []
     pendingSummary.value = null
 
     try {
-      const result = await syncSummaryFromConversation({
+      const result = await backend().conversation.syncSummary({
         summary: summary.value,
         history: conversationHistory(),
       })
+      // 方案在回填在途期间已切走 / 重置：丢弃迟到响应，防止方案 A 串台到方案 B
+      if (solutions.sessionEpoch !== epoch) return
       pendingSummary.value = result.summary
       summaryChanges.value = diffSummaries(summary.value, result.summary)
     } catch (error) {
+      if (solutions.sessionEpoch !== epoch) return
       summarySyncError.value = error instanceof Error ? error.message : String(error)
     } finally {
-      summarySyncing.value = false
+      if (solutions.sessionEpoch === epoch) {
+        summarySyncing.value = false
+      }
     }
   }
 
@@ -1687,13 +1685,26 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     hooks.onNotice('已拒绝本次摘要更新，摘要保持不变')
   }
 
-  /** 清空文档流水线相关的全部临时状态（重新开始时用） */
-  function reset(): void {
-    // 「重新开始」要连预览一起归零：正文 / 阶段 / 阶段输出 / 审核结论 / 错误
-    resetDocTransient()
+  /** 清空文档流水线相关的全部临时状态（重新开始 / 方案切走时用） */
+  function clearGateTransient(): void {
     pendingSummary.value = null
     summaryChanges.value = []
     summarySyncing.value = false
+    summarySyncError.value = ''
+  }
+
+  function reset(): void {
+    // 「重新开始」要连预览一起归零：正文 / 阶段 / 阶段输出 / 审核结论 / 错误
+    resetDocTransient()
+    clearGateTransient()
+  }
+
+  // 会话切换原子联动：打开别的方案 / 开新方案 / 删当前方案时立即清空闸门①临时态
+  const unbindSessionSwitch = solutions.onSessionSwitch(() => {
+    clearGateTransient()
+  })
+  if (getCurrentScope()) {
+    onScopeDispose(unbindSessionSwitch)
   }
 
   return {

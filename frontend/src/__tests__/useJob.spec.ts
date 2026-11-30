@@ -1,12 +1,15 @@
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
+
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
 
 import { useJob } from '@/composables/useJob'
-import * as api from '@/services/api'
 import type { StreamHandlers } from '@/services/api'
 import { ApiError } from '@/services/errors'
-import * as solutionApi from '@/services/solutionService'
 import { useRunsStore } from '@/stores/runs'
 import { useWorkflowStore } from '@/stores/workflow'
 import type { DocKind, JobSnapshot, RunSummary } from '@/types'
@@ -22,40 +25,6 @@ import type { DocKind, JobSnapshot, RunSummary } from '@/types'
  * 4. 已用时由运行态统一维护：**每次快照都用服务端的值重新锚定**（刷新重连后不归零），
  *    收尾时停在权威总耗时上。
  */
-
-vi.mock('@/services/api', () => ({
-  createJob: vi.fn(),
-  readJobStream: vi.fn(),
-}))
-
-vi.mock('@/services/solutionService', () => ({
-  SolutionNotFoundError: class SolutionNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'SolutionNotFoundError'
-    }
-  },
-  fetchSolutions: vi.fn(async () => []),
-  fetchSolution: vi.fn(),
-  createSolution: vi.fn(async () => ({
-    id: 1,
-    title: '测试方案',
-    mode: 'structured',
-    stage: 'form',
-    created_at: '',
-    updated_at: '',
-  })),
-  updateSolution: vi.fn(async (id: number, payload: Record<string, unknown>) => ({
-    id,
-    title: String(payload.title ?? ''),
-    mode: String(payload.mode ?? ''),
-    stage: String(payload.stage ?? ''),
-    created_at: '',
-    updated_at: '',
-    data: payload.data,
-  })),
-  deleteSolution: vi.fn(async () => undefined),
-}))
 
 /** 造一份任务快照 */
 function snapshot(overrides: Partial<JobSnapshot> = {}): JobSnapshot {
@@ -110,11 +79,14 @@ function abortError(): Error {
 }
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   setActivePinia(createPinia())
   vi.clearAllMocks()
-  vi.mocked(api.createJob).mockResolvedValue({ jobId: 12, status: 'running' })
-  vi.mocked(api.readJobStream).mockResolvedValue({ conversationId: '', reply: '', asks: [] })
-  vi.mocked(solutionApi.createSolution).mockResolvedValue({
+  fake.jobs.create.mockResolvedValue({ jobId: 12, status: 'running' })
+  fake.jobs.readStream.mockResolvedValue({ conversationId: '', reply: '', asks: [] })
+  fake.solutions.create.mockResolvedValue({
     id: 1,
     title: '测试方案',
     mode: 'structured',
@@ -144,22 +116,22 @@ describe('useJob.start', () => {
     const result = await job.start('prd', { reviewEnabled: false }, {})
 
     // 任务带上了方案 id（第一次 flush 已经把它建出来了）
-    expect(api.createJob).toHaveBeenCalledWith({
+    expect(fake.jobs.create).toHaveBeenCalledWith({
       kind: 'prd',
       solutionId: 1,
       reviewEnabled: false,
     })
     // 前一次 flush 保证有 solution_id，后一次把任务指针写进快照
-    expect(solutionApi.createSolution).toHaveBeenCalledTimes(1)
-    expect(solutionApi.updateSolution).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.create).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.update).toHaveBeenCalledTimes(1)
     // 第二次 update 的载荷里带着任务指针
-    const savedState = vi.mocked(solutionApi.updateSolution).mock.calls[0]?.[1].state
+    const savedState = fake.solutions.update.mock.calls[0]?.[1].state
     expect(savedState?.active_job_id).toBe(12)
 
-    expect(api.readJobStream).toHaveBeenCalledWith(12, expect.anything(), expect.anything())
+    expect(fake.jobs.readStream).toHaveBeenCalledWith(12, expect.anything(), expect.anything())
     // 订阅结束后这一支任务收尾：指针随之失效——「生成中」不再是那个与任务无关的全局布尔
-    expect(workflow.activeJobId).toBeNull()
-    expect(workflow.hasActiveRun).toBe(false)
+    expect((useRunsStore().pointer?.jobId ?? null)).toBeNull()
+    expect(useRunsStore().hasRunning).toBe(false)
     expect(workflow.viewState).toBe('generating-prd')
     expect(result).toEqual({
       reply: '',
@@ -171,7 +143,7 @@ describe('useJob.start', () => {
 
   it('把 snapshot / run_summary 记录到运行态，并原样透传给调用方的 handlers', async () => {
     const snap = snapshot({ phase: 'reviewing', finalizedText: '# 正文\n' })
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onSnapshot?.(snap)
       handlers?.onChunk?.({ text: '增量' })
       handlers?.onRunSummary?.(runSummary())
@@ -204,7 +176,7 @@ describe('useJob.start', () => {
   it('已用时：快照用服务端的值锚定，收尾停在权威总耗时上', async () => {
     const job = useJob()
     const seen: number[] = []
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       // 订阅一开始后端就发快照：此时本地计时器才刚起（0），必须被服务端值锚定
       handlers?.onSnapshot?.(snapshot({ elapsedMs: 30_000 }))
       seen.push(job.elapsedMs.value)
@@ -222,7 +194,7 @@ describe('useJob.start', () => {
 
   it('重新开始一轮生成时，已用时归零重算（不延续上一轮）', async () => {
     const job = useJob()
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onRunSummary?.(runSummary({ durationMs: 9_000 }))
       return { conversationId: '', reply: '', asks: [] }
     })
@@ -231,7 +203,7 @@ describe('useJob.start', () => {
     expect(job.elapsedMs.value).toBe(9_000)
 
     const duringSecond: number[] = []
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       duringSecond.push(job.elapsedMs.value)
       handlers?.onSnapshot?.(snapshot({ elapsedMs: 1_000 }))
       return { conversationId: '', reply: '', asks: [] }
@@ -246,7 +218,7 @@ describe('useJob.start', () => {
 
   it('重连会清掉上一轮的运行摘要（避免把旧用量当成本次生成）', async () => {
     const job = useJob()
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onRunSummary?.(runSummary({ durationMs: 1_000 }))
       return { conversationId: '', reply: '', asks: [] }
     })
@@ -254,7 +226,7 @@ describe('useJob.start', () => {
     expect(job.runSummary.value).not.toBeNull()
 
     const duringReconnect: unknown[] = []
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       duringReconnect.push(job.runSummary.value)
       handlers?.onRunSummary?.(runSummary({ durationMs: 30_000, requestId: 'req-second' }))
       return { conversationId: '', reply: '', asks: [] }
@@ -272,8 +244,8 @@ describe('useJob.start', () => {
 
     // 运行态在订阅期间才看得到（收尾后指针即失效），因此在流里取样
     const seen: Array<{ kind: DocKind | null; running: boolean }> = []
-    vi.mocked(api.readJobStream).mockImplementation(async () => {
-      seen.push({ kind: workflow.activeJobKind, running: workflow.hasActiveRun })
+    fake.jobs.readStream.mockImplementation(async () => {
+      seen.push({ kind: (useRunsStore().pointer?.jobKind ?? null), running: useRunsStore().hasRunning })
       return { conversationId: '', reply: '', asks: [] }
     })
 
@@ -285,11 +257,11 @@ describe('useJob.start', () => {
     // optimize 没有对应的「生成中」阶段，进度条不呼吸
     expect(workflow.generating).toBe(false)
     // 收尾后不再挡住任何跳转
-    expect(workflow.hasActiveRun).toBe(false)
+    expect(useRunsStore().hasRunning).toBe(false)
   })
 
   it('订阅失败时把错误与错误码记进运行态，并返回 ok:false', async () => {
-    vi.mocked(api.readJobStream).mockRejectedValue(
+    fake.jobs.readStream.mockRejectedValue(
       new ApiError('上游连接中断', 'LLM_UPSTREAM_ERROR'),
     )
 
@@ -305,7 +277,7 @@ describe('useJob.start', () => {
 describe('useJob.reconnect', () => {
   it('只订阅既有任务、不创建新任务，并把快照交给上层', async () => {
     const snap = snapshot({ jobId: 5, status: 'running', liveBuffer: '半句' })
-    vi.mocked(api.readJobStream).mockImplementation(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementation(async (_jobId, handlers) => {
       handlers?.onSnapshot?.(snap)
       return { conversationId: '', reply: '半句续写', asks: [] }
     })
@@ -315,8 +287,8 @@ describe('useJob.reconnect', () => {
     useRunsStore().restore({ jobId: 5, solutionId: 1, jobKind: 'prd', docKind: 'prd' })
     const result = await job.reconnect(5, {})
 
-    expect(api.createJob).not.toHaveBeenCalled()
-    expect(api.readJobStream).toHaveBeenCalledWith(5, expect.anything(), expect.anything())
+    expect(fake.jobs.create).not.toHaveBeenCalled()
+    expect(fake.jobs.readStream).toHaveBeenCalledWith(5, expect.anything(), expect.anything())
     expect(job.snapshot.value).toEqual(snap)
     expect(result).toEqual({
       reply: '半句续写',
@@ -340,7 +312,7 @@ describe('useJob 按游标续读（#86）', () => {
   it('传输中断后按最后收到的游标续读一次，已经显示过的正文不重放', async () => {
     const job = useJob()
     // 第一次订阅：快照（游标 0）→ 增量（游标 7）→ 连接被掐断
-    vi.mocked(api.readJobStream).mockImplementationOnce(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(0)
       handlers?.onSnapshot?.(snapshot({ status: 'running' }))
       handlers?.onCursor?.(7)
@@ -348,7 +320,7 @@ describe('useJob 按游标续读（#86）', () => {
       throw new Error('连接被断开')
     })
     // 续读：服务端只发游标 7 之后的事件（增量 + 结束）
-    vi.mocked(api.readJobStream).mockImplementationOnce(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(8)
       handlers?.onChunk?.({ text: '乙' })
       return completed('甲乙')
@@ -358,44 +330,44 @@ describe('useJob 按游标续读（#86）', () => {
 
     // 续读成功 → 这次生成整体算成功（不把一次网络抖动报成生成失败）
     expect(result.ok).toBe(true)
-    expect(api.readJobStream).toHaveBeenCalledTimes(2)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(2)
     // 第一次是「新任务」：不带游标（三个实参，路径里也没有查询串）
-    expect(vi.mocked(api.readJobStream).mock.calls[0]?.length).toBe(3)
+    expect(fake.jobs.readStream.mock.calls[0]?.length).toBe(3)
     // 续读带的是最后一条已收到事件的游标
-    expect(vi.mocked(api.readJobStream).mock.calls[1]?.[3]).toBe(7)
-    expect(vi.mocked(api.readJobStream).mock.calls[1]?.[0]).toBe(12)
+    expect(fake.jobs.readStream.mock.calls[1]?.[3]).toBe(7)
+    expect(fake.jobs.readStream.mock.calls[1]?.[0]).toBe(12)
   })
 
   it('服务端下发的 error 事件是结论而不是断线：不续读', async () => {
     const job = useJob()
-    vi.mocked(api.readJobStream).mockImplementationOnce(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(3)
       throw new ApiError('上游连接中断', 'LLM_UPSTREAM_ERROR')
     })
 
     const result = await job.reconnect(5, {})
 
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
     expect(result.ok).toBe(false)
     expect(result.errorCode).toBe('LLM_UPSTREAM_ERROR')
   })
 
   it('一条事件都没收到就断开：没有续读的落点，不重试', async () => {
     const job = useJob()
-    vi.mocked(api.readJobStream).mockImplementationOnce(async () => {
+    fake.jobs.readStream.mockImplementationOnce(async () => {
       throw new Error('连不上')
     })
 
     const result = await job.start('prd', {}, {})
 
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
     expect(result.ok).toBe(false)
   })
 
   it('正常结束后清掉游标：下一次订阅重新拿快照（不带游标）', async () => {
     const job = useJob()
     useRunsStore().restore({ jobId: 5, solutionId: 1, jobKind: 'prd', docKind: 'prd' })
-    vi.mocked(api.readJobStream).mockImplementationOnce(async (_jobId, handlers) => {
+    fake.jobs.readStream.mockImplementationOnce(async (_jobId, handlers) => {
       handlers?.onCursor?.(11)
       return completed('完')
     })
@@ -405,12 +377,12 @@ describe('useJob 按游标续读（#86）', () => {
     // 第二次订阅（同一任务，但上一次已经正常结束）：必须回到「新读者」路径，
     // 否则会从游标 11 往后读，而客户端手里已经没有那之前的正文
     await job.reconnect(5, {})
-    expect(vi.mocked(api.readJobStream).mock.calls[1]?.length).toBe(3)
+    expect(fake.jobs.readStream.mock.calls[1]?.length).toBe(3)
   })
 
   it('detach 清空游标，之后重连不跳过正文', async () => {
     const job = useJob()
-    vi.mocked(api.readJobStream).mockImplementationOnce((_jobId, handlers, signal) => {
+    fake.jobs.readStream.mockImplementationOnce((_jobId, handlers, signal) => {
       handlers?.onCursor?.(5)
       return new Promise((_resolve, reject) => {
         signal?.addEventListener('abort', () => reject(abortError()))
@@ -423,17 +395,17 @@ describe('useJob 按游标续读（#86）', () => {
     await pending
 
     useRunsStore().restore({ jobId: 12, solutionId: 1, jobKind: 'prd', docKind: 'prd' })
-    vi.mocked(api.readJobStream).mockResolvedValue(completed())
+    fake.jobs.readStream.mockResolvedValue(completed())
     await job.reconnect(12, {})
 
-    expect(vi.mocked(api.readJobStream).mock.calls[1]?.length).toBe(3)
+    expect(fake.jobs.readStream.mock.calls[1]?.length).toBe(3)
   })
 })
 
 describe('useJob.detach', () => {
   it('只退订本地读取，不取消服务端任务', async () => {
     let receivedSignal: AbortSignal | undefined
-    vi.mocked(api.readJobStream).mockImplementation((_jobId, _handlers, signal) => {
+    fake.jobs.readStream.mockImplementation((_jobId, _handlers, signal) => {
       receivedSignal = signal
       return new Promise((_resolve, reject) => {
         signal?.addEventListener('abort', () => reject(abortError()))
@@ -445,7 +417,7 @@ describe('useJob.detach', () => {
     const pending = job.start('prd', {}, {})
     // 让 createJob / flush 走完，订阅进入在途状态
     await flushPromises()
-    expect(api.readJobStream).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.readStream).toHaveBeenCalledTimes(1)
     expect(receivedSignal?.aborted).toBe(false)
 
     job.detach()
@@ -458,10 +430,15 @@ describe('useJob.detach', () => {
     expect(job.error.value).toBe('')
     expect(job.running.value).toBe(false)
     // 退订之后连运行态一起清：此后还在道上飞的事件写不进任何地方
-    expect(workflow.hasActiveRun).toBe(false)
+    expect(useRunsStore().hasRunning).toBe(false)
     // 服务端任务没有被取消——本期没有 cancel 端点，只创建了一次任务
-    expect(api.createJob).toHaveBeenCalledTimes(1)
+    expect(fake.jobs.create).toHaveBeenCalledTimes(1)
     expect(receivedSignal?.aborted).toBe(true)
   })
 })
 
+
+afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
+})

@@ -119,59 +119,11 @@ export const useWorkflowStore = defineStore('workflow', () => {
    */
   const pastePairInput = ref<PastePairInput>({ prd: '', apiDocs: '' })
 
-  /**
-   * 当前进行中的生成任务 id；`null` 表示没有任务。
-   *
-   * 生成与浏览器连接解耦后，刷新 / 断线只断订阅；凭这个指针即可在页面恢复后
-   * **静默重连**到同一任务，先收 `snapshot` 补全正文再接 live。
-   * 它是**持久化字段**（随快照存后端）：正是跨刷新才需要它。
-   *
-   * ⚠️ 它是 `stores/runs` 里那一支运行态的**派生值**，不是独立字段：两处各存一份就一定会
-   * 漂移（典型症状是 `activeJobId` 还指着已收尾的任务，刷新后去重连一个死任务）。
-   */
-  const activeJobId = computed<number | null>(() => runs.pointer?.jobId ?? null)
-
-  /** 当前进行中任务的文档种类；与 `activeJobId` 成对派生 */
-  const activeJobKind = computed<DocKind | null>(() => runs.pointer?.jobKind ?? null)
-
-  /**
-   * 当前进行中任务**写的那一份产物**。
-   *
-   * 与 `activeJobKind` 分开：`optimize` / `clarify` 这类动作凭 kind 定不了产物，
-   * 得由任务创建时记下的目标决定（后端 `doc_kind` 的同一口径）。
-   */
-  const activeJobDocKind = computed(() => runs.pointer?.docKind ?? null)
-
-  /**
-   * 对话任务停留的线程；非对话任务为 null。
-   *
-   * 它是**运行态**的一部分（随指针存、随重连读），不是「用户在翻哪一页」——
-   * 后者是 `chatTab`，两者刻意分开：用户可以在 A 线程生成时翻到 B 线程去看历史。
-   */
-  const activeChatStage = computed<ChatStage | null>(() => runs.pointer?.chatStage ?? null)
-
-  // 澄清线程的历史沿革（免得下一个人重蹈覆辙）：
-  // 为了让闸门①读不到文档答疑，曾把接口文档 / 提示词的澄清做成**完全独立的一套**
-  // 字段（`clarifyMessages` / `clarifyConversationId` / `clarifyTarget`）并配一个独立页面；
-  // 先让 PRD 澄清回到主对话栏（共用 `messages` + `stage` 标记）；本版把剩下两条
-  // 也并了进来。分开的理由（防闸门①污染）经核实不成立——闸门①只比对结构化摘要，
-  // 回填也只读 `requirement` 的消息。于是「一套字段 + 一个开关 + 一个页面」全部退役，
-  // 换成「一个消息数组 + 一个 stage 标记 + 一个对话页的四条线程」。
+  // 任务指针与忙碌态统一归 `stores/runs.ts`，本 store 不再保留 6 个浅转发（票 #110）。
 
   // ------------------------------------------------------------------
   // 运行态（不写入快照）
   // ------------------------------------------------------------------
-
-  /**
-   * 本方案是否有生成任务正在跑。
-   *
-   * 它**只是信息性判据**（能不能再发起、界面要不要表现「忙」），不再兼任导航闸门——
-   * 那个用法见 `stores/runs.ts` 顶部的说明。真正的归属判据是 `runs.isRunningFor(kind)`。
-   */
-  const hasActiveRun = computed(() => runs.hasRunning)
-
-  /** 是否有任何请求在进行中 */
-  const busy = computed(() => hasActiveRun.value)
 
   /** 刷新时发生降级的类型；供界面解释为什么不是原状态 */
   const downgrade = ref<DowngradeKind | null>(null)
@@ -230,6 +182,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
    * 快照里放一份副本只会制造第二个真源。
    */
   function snapshot(): SessionDataV2 {
+    const pointer = runs.pointer
     return {
       viewState: viewState.value,
       entryMode: entryMode.value,
@@ -238,12 +191,10 @@ export const useWorkflowStore = defineStore('workflow', () => {
       quickInput: quickInput.value,
       debugPrdText: debugPrdText.value,
       pastePairInput: pastePairInput.value,
-      activeJobId: activeJobId.value,
-      activeJobKind: activeJobKind.value,
-      // 目标产物：`optimize` / `clarify` 凭 kind 定不了它，重连时又要靠它知道改的是哪一份
-      activeJobDocKind: activeJobDocKind.value,
-      // 对话任务：重连时靠它知道这轮回复该记到哪条线程
-      activeChatStage: activeChatStage.value,
+      activeJobId: pointer?.jobId ?? null,
+      activeJobKind: pointer?.jobKind ?? null,
+      activeJobDocKind: pointer?.docKind ?? null,
+      activeChatStage: pointer?.chatStage ?? null,
     }
   }
 
@@ -312,10 +263,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
       quickInput,
       debugPrdText,
       pastePairInput,
-      activeJobId,
-      activeJobKind,
-      activeJobDocKind,
-      activeChatStage,
+      () => runs.pointer,
     ],
     () => {
       changeTick.value += 1
@@ -550,7 +498,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
    * 返回 `false` 由调用方给红色提示（见 `AppV2.handleSelectEntry`），不再静默吞掉点按。
    */
   function chooseEntry(mode: EntryMode): boolean {
-    if (hasActiveRun.value) return false
+    if (runs.hasRunning) return false
     // 落页由登记表这一行的 `landing.onSelect` 回答。查不到不猜：未知入口键、缺行、缺列
     // 都会当场抛 `EntrySpecMissingError`（只有「未选择」经 `entryModeForDisplay` 按完整流程
     // 展示）。**先查表再改状态**：查表失败时不要留下「入口已经换了、页面没换」的半截状态。
@@ -654,13 +602,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     quickInput,
     debugPrdText,
     pastePairInput,
-    activeJobId,
-    activeJobKind,
-    activeJobDocKind,
-    activeChatStage,
     // 运行态
-    hasActiveRun,
-    busy,
     downgrade,
     changeTick,
     contentTick,

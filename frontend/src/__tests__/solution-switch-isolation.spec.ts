@@ -1,8 +1,11 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
 
-import * as documentApi from '../services/documentService'
-import * as solutionApi from '../services/solutionService'
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
+
 import { isSubscribed, register, resetForTests } from '../services/runSubscriptions'
 import { useRunsStore } from '../stores/runs'
 import { useSolutionsStore } from '../stores/solutions'
@@ -27,37 +30,6 @@ import { toState } from './support/solutionState'
  * 两份约定都不难写对，难在**不会报错**——写错了界面只是「看起来没动静」或者「文案不对」，
  * 因此这里逐条钉住：订阅被 abort、运行态为空、旧事件写不进来、回来时身份还原。
  */
-
-vi.mock('../services/solutionService', () => ({
-  SolutionNotFoundError: class SolutionNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'SolutionNotFoundError'
-    }
-  },
-  fetchSolutions: vi.fn(),
-  fetchSolution: vi.fn(),
-  createSolution: vi.fn(),
-  updateSolution: vi.fn(),
-  deleteSolution: vi.fn(),
-}))
-
-vi.mock('../services/documentService', () => ({
-  DocumentsNotFoundError: class DocumentsNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'DocumentsNotFoundError'
-    }
-  },
-  DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
-    constructor(message = '正文已被更新，请刷新后重试') {
-      super(message)
-      this.name = 'DocumentVersionConflictError'
-    }
-  },
-  fetchDocuments: vi.fn(),
-  saveDocument: vi.fn(),
-}))
 
 /** 造一份方案摘要 */
 function summary(id: number): SolutionSummary {
@@ -117,6 +89,9 @@ let solutions: ReturnType<typeof useSolutionsStore>
 let runs: ReturnType<typeof useRunsStore>
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   vi.useFakeTimers()
   vi.clearAllMocks()
   // 订阅登记表是模块级单例：跨用例残留会让「是否已退订」这类断言失去意义
@@ -127,12 +102,14 @@ beforeEach(() => {
   solutions = useSolutionsStore()
   runs = useRunsStore()
 
-  vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([])
-  vi.mocked(solutionApi.deleteSolution).mockResolvedValue(undefined)
-  vi.mocked(documentApi.fetchDocuments).mockResolvedValue([])
+  fake.solutions.list.mockResolvedValue([])
+  fake.solutions.delete.mockResolvedValue(undefined)
+  fake.documents.list.mockResolvedValue([])
 })
 
 afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
   vi.useRealTimers()
 })
 
@@ -153,7 +130,7 @@ describe('切方案时退订在途任务', () => {
   it('打开另一份方案：订阅被中止、运行态清空、预览不留上一份正文', async () => {
     solutions.currentId = 1
     const controller = startRun(42)
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({ ...summary(2), state: toState(JSON.parse(snapshot())) })
+    fake.solutions.get.mockResolvedValue({ ...summary(2), state: toState(JSON.parse(snapshot())) })
 
     await solutions.openSolution(2)
 
@@ -167,7 +144,7 @@ describe('切方案时退订在途任务', () => {
   it('切走之后旧任务的事件写不进新方案（按 jobId 认领，认不到就丢）', async () => {
     solutions.currentId = 1
     startRun(42)
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({ ...summary(2), state: toState(JSON.parse(snapshot())) })
+    fake.solutions.get.mockResolvedValue({ ...summary(2), state: toState(JSON.parse(snapshot())) })
     await solutions.openSolution(2)
 
     // 旧任务收尾前又推来一帧快照 / 一次收尾：身份已经不在，必须原样丢弃
@@ -218,7 +195,7 @@ describe('切方案时退订在途任务', () => {
 
 describe('回到原方案时重建运行态', () => {
   it('快照里记着指针：同一 jobId、产物种类与生成态都还原', async () => {
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(1),
       state: toState(JSON.parse(snapshot({
         viewState: 'generating-api-docs',
@@ -246,7 +223,7 @@ describe('回到原方案时重建运行态', () => {
 
   it('旧快照没有产物种类时先留空，首个服务端快照到达后以它为准', async () => {
     // 旧版本前端只在快照里存了 jobId + kind，`optimize` 这类动作凭 kind 推不出写哪一份
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(1),
       state: toState(JSON.parse(snapshot({ viewState: 'review-prompts', activeJobId: 42, activeJobKind: 'optimize' }))),
     })
@@ -271,7 +248,7 @@ describe('回到原方案时重建运行态', () => {
   it('切回来这件事本身不会清掉刚重建的那一支（退订在恢复之前）', async () => {
     // 本标签页里这支任务原本是订阅着的（A → B → A 的最后一跳）
     const previous = startRun(42)
-    vi.mocked(solutionApi.fetchSolution).mockResolvedValue({
+    fake.solutions.get.mockResolvedValue({
       ...summary(1),
       state: toState(JSON.parse(snapshot({
         viewState: 'generating-prd',

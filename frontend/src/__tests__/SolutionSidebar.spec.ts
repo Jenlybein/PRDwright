@@ -3,9 +3,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
+
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
 
 import SolutionSidebar from '../components/SolutionSidebar.vue'
-import * as solutionApi from '../services/solutionService'
 import { useAuthStore } from '../stores/auth'
 import { useSolutionsStore } from '../stores/solutions'
 import type { SolutionSummary } from '../types'
@@ -19,20 +23,6 @@ import type { SolutionSummary } from '../types'
  * 3. 空态 / 加载态 / 列表态的区分；
  * 4. 点当前项不重复请求。
  */
-
-vi.mock('../services/solutionService', () => ({
-  SolutionNotFoundError: class SolutionNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'SolutionNotFoundError'
-    }
-  },
-  fetchSolutions: vi.fn(),
-  fetchSolution: vi.fn(),
-  createSolution: vi.fn(),
-  updateSolution: vi.fn(),
-  deleteSolution: vi.fn(),
-}))
 
 function summary(id: number, overrides: Partial<SolutionSummary> = {}): SolutionSummary {
   return {
@@ -87,29 +77,34 @@ function findButton(wrapper: VueWrapper, text: string) {
 let solutions: ReturnType<typeof useSolutionsStore>
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   vi.clearAllMocks()
   setActivePinia(createPinia())
   solutions = useSolutionsStore()
-  vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([])
-  vi.mocked(solutionApi.deleteSolution).mockResolvedValue(undefined)
+  fake.solutions.list.mockResolvedValue([])
+  fake.solutions.delete.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
   vi.useRealTimers()
 })
 
 describe('列表展示', () => {
   it('挂载时拉取列表', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(1)])
+    fake.solutions.list.mockResolvedValue([summary(1)])
 
     const wrapper = await mountSidebar()
 
-    expect(solutionApi.fetchSolutions).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.list).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('方案 1')
   })
 
   it('那行时间显示的是内容变更时间，而不是最后写库时间', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([
+    fake.solutions.list.mockResolvedValue([
       summary(1, {
         // 写库时间很新（刚点开翻看过），但作品其实三天没动
         updated_at: new Date(Date.now() - 60_000).toISOString().slice(0, 19),
@@ -124,7 +119,7 @@ describe('列表展示', () => {
   })
 
   it('旧后端没给内容时间时回落到写库时间（混布时不至于显示空白）', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([
+    fake.solutions.list.mockResolvedValue([
       summary(1, { content_updated_at: '' }),
     ])
 
@@ -134,7 +129,7 @@ describe('列表展示', () => {
   })
 
   it('没有方案时显示空态引导', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([])
+    fake.solutions.list.mockResolvedValue([])
 
     const wrapper = await mountSidebar()
 
@@ -142,7 +137,7 @@ describe('列表展示', () => {
   })
 
   it('标题与阶段名都展示出来', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([
+    fake.solutions.list.mockResolvedValue([
       summary(1, { title: '订单系统', stage: 'review-prd' }),
     ])
 
@@ -153,13 +148,13 @@ describe('列表展示', () => {
   })
 
   it('已加载过就不再重复请求（切来切去不该每次都打后端）', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(1)])
+    fake.solutions.list.mockResolvedValue([summary(1)])
     await mountSidebar()
 
     // 卸载后重新挂载同一个组件（store 仍在），不该再拉一次
     await mountSidebar()
 
-    expect(solutionApi.fetchSolutions).toHaveBeenCalledTimes(1)
+    expect(fake.solutions.list).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -168,7 +163,7 @@ describe('相对时间', () => {
     // 后端给的 `2026-10-13T00:00:00` 是 UTC；若不补 Z，东八区会当成 8 小时前
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-13T00:30:00Z'))
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([
+    fake.solutions.list.mockResolvedValue([
       summary(1, { updated_at: '2026-10-13T00:00:00' }),
     ])
 
@@ -181,7 +176,7 @@ describe('相对时间', () => {
   it('一分钟以内显示「刚刚」', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-13T00:00:30Z'))
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([
+    fake.solutions.list.mockResolvedValue([
       summary(1, { updated_at: '2026-10-13T00:00:00' }),
     ])
 
@@ -193,7 +188,7 @@ describe('相对时间', () => {
   it('超过一天显示具体日期', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-15T00:00:00Z'))
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([
+    fake.solutions.list.mockResolvedValue([
       summary(1, { updated_at: '2026-10-13T00:00:00' }),
     ])
 
@@ -205,28 +200,28 @@ describe('相对时间', () => {
 
 describe('删除的行内二次确认', () => {
   it('点删除先出确认条，不直接删', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(1, { title: '订单系统' })])
+    fake.solutions.list.mockResolvedValue([summary(1, { title: '订单系统' })])
     const wrapper = await mountSidebar()
 
     await wrapper.find('[aria-label="删除方案 订单系统"]').trigger('click')
 
     expect(wrapper.text()).toContain('删除「订单系统」？')
-    expect(solutionApi.deleteSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.delete).not.toHaveBeenCalled()
   })
 
   it('确认后才真的删', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(1, { title: '订单系统' })])
+    fake.solutions.list.mockResolvedValue([summary(1, { title: '订单系统' })])
     const wrapper = await mountSidebar()
 
     await wrapper.find('[aria-label="删除方案 订单系统"]').trigger('click')
     await findButton(wrapper, '删除').trigger('click')
     await flushPromises()
 
-    expect(solutionApi.deleteSolution).toHaveBeenCalledWith(1)
+    expect(fake.solutions.delete).toHaveBeenCalledWith(1)
   })
 
   it('取消则恢复原样，不发删除请求', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(1, { title: '订单系统' })])
+    fake.solutions.list.mockResolvedValue([summary(1, { title: '订单系统' })])
     const wrapper = await mountSidebar()
 
     await wrapper.find('[aria-label="删除方案 订单系统"]').trigger('click')
@@ -234,7 +229,7 @@ describe('删除的行内二次确认', () => {
 
     expect(wrapper.text()).not.toContain('删除「订单系统」？')
     expect(wrapper.find('[aria-label="删除方案 订单系统"]').exists()).toBe(true)
-    expect(solutionApi.deleteSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.delete).not.toHaveBeenCalled()
   })
 })
 
@@ -249,7 +244,7 @@ describe('切换与新建', () => {
   }
 
   it('点列表项改地址到该方案（地址是「打开哪一份」的权威来源）', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(7, { title: '订单系统' })])
+    fake.solutions.list.mockResolvedValue([summary(7, { title: '订单系统' })])
     const router = makeRouter()
     const wrapper = await mountSidebar(router)
 
@@ -258,11 +253,11 @@ describe('切换与新建', () => {
 
     expect(router.currentRoute.value.path).toBe('/v2/7')
     // 侧边栏自己不加载内容：改完地址由 AppV2 的 watch 负责，避免两条路径各行其是
-    expect(solutionApi.fetchSolution).not.toHaveBeenCalled()
+    expect(fake.solutions.get).not.toHaveBeenCalled()
   })
 
   it('点当前已打开的项不重复导航', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(7, { title: '订单系统' })])
+    fake.solutions.list.mockResolvedValue([summary(7, { title: '订单系统' })])
     const router = makeRouter()
     const wrapper = await mountSidebar(router)
     // 组件与用例共用同一个 store，因此这里的状态会反映到已挂载的界面上
@@ -276,7 +271,7 @@ describe('切换与新建', () => {
   })
 
   it('「新建任务」清空当前会话并把地址回退到 /v2', async () => {
-    vi.mocked(solutionApi.fetchSolutions).mockResolvedValue([summary(7)])
+    fake.solutions.list.mockResolvedValue([summary(7)])
     const router = makeRouter()
     const wrapper = await mountSidebar(router)
     await router.push('/v2/7')

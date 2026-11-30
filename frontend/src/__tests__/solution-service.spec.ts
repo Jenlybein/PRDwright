@@ -1,7 +1,7 @@
 import { AxiosError, AxiosHeaders } from 'axios'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import http from '../services/api'
+import http from '../services/http'
 import {
   createSolution,
   deleteSolution,
@@ -23,10 +23,6 @@ import { toState } from './support/solutionState'
  * 2. 后端错误文案要透传（`detail` 字段），不能吞成一句「请求失败」；
  * 3. 响应字段缺失时要收敛成安全默认值而不是让界面炸掉。
  */
-
-vi.mock('../services/api', () => ({
-  default: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
-}))
 
 /** 造一个带后端错误响应体的 AxiosError（`isAxiosError` 为真） */
 function axiosError(status: number, detail?: unknown): AxiosError {
@@ -50,7 +46,14 @@ const PAYLOAD: SolutionSavePayload = {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.spyOn(http, 'get').mockResolvedValue({ data: {} })
+  vi.spyOn(http, 'post').mockResolvedValue({ data: {} })
+  vi.spyOn(http, 'put').mockResolvedValue({ data: {} })
+  vi.spyOn(http, 'delete').mockResolvedValue({ data: {} })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('fetchSolutions', () => {

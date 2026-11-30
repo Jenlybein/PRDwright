@@ -1,8 +1,13 @@
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installBackend } from '@/services/backend'
+import { DocumentsNotFoundError, DocumentVersionConflictError } from '@/services/errors'
+import { createFakeBackend, type FakeBackendClient } from './support/fakeBackend'
 
-import * as documentApi from '../services/documentService'
+let fake: FakeBackendClient
+let restoreBackend: (() => void) | null = null
+
 import { DOCUMENT_SAVE_DEBOUNCE_MS, useDocumentsStore } from '../stores/documents'
 import type { DocumentKind, DocumentRecord, PendingItem, RunSummary } from '../types'
 
@@ -18,23 +23,6 @@ import type { DocumentKind, DocumentRecord, PendingItem, RunSummary } from '../t
  * 4. 保存失败不丢内容：改动留在队列里，下一次变更或 flush 会重试；
  * 5. 方案不可见（404）时不继续显示上一份方案的正文。
  */
-
-vi.mock('../services/documentService', () => ({
-  DocumentsNotFoundError: class DocumentsNotFoundError extends Error {
-    constructor() {
-      super('方案不存在或已被删除')
-      this.name = 'DocumentsNotFoundError'
-    }
-  },
-  DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
-    constructor(message = '正文已被更新，请刷新后重试') {
-      super(message)
-      this.name = 'DocumentVersionConflictError'
-    }
-  },
-  fetchDocuments: vi.fn(),
-  saveDocument: vi.fn(),
-}))
 
 /** 造一条文档记录 */
 function makeRecord(
@@ -86,17 +74,22 @@ function makeRunSummary(requestId: string): RunSummary {
 let documents: ReturnType<typeof useDocumentsStore>
 
 beforeEach(() => {
+  restoreBackend?.()
+  fake = createFakeBackend()
+  restoreBackend = installBackend(fake)
   vi.useFakeTimers()
   vi.clearAllMocks()
   setActivePinia(createPinia())
   documents = useDocumentsStore()
-  vi.mocked(documentApi.fetchDocuments).mockResolvedValue([])
-  vi.mocked(documentApi.saveDocument).mockImplementation(async (_id, kind, content) =>
+  fake.documents.list.mockResolvedValue([])
+  fake.documents.save.mockImplementation(async (_id, kind, content) =>
     makeRecord(kind, content),
   )
 })
 
 afterEach(() => {
+  restoreBackend?.()
+  restoreBackend = null
   vi.useRealTimers()
 })
 
@@ -108,14 +101,14 @@ async function advanceDebounce(ms = DOCUMENT_SAVE_DEBOUNCE_MS): Promise<void> {
 
 describe('loadAll', () => {
   it('把三份文档的正文与回执一起装进工作副本', async () => {
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# PRD', makeRunSummary('prd-req')),
       makeRecord('api-docs', '# 接口文档'),
     ])
 
     await documents.loadAll(7)
 
-    expect(documentApi.fetchDocuments).toHaveBeenCalledWith(7)
+    expect(fake.documents.list).toHaveBeenCalledWith(7)
     expect(documents.contentOf('prd')).toBe('# PRD')
     expect(documents.contentOf('api-docs')).toBe('# 接口文档')
     expect(documents.contentOf('prompts')).toBe('')
@@ -134,7 +127,7 @@ describe('loadAll', () => {
         importance: 'P0',
       },
     ]
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# PRD', makeRunSummary('prd-req'), items),
       makeRecord('api-docs', '# 接口文档'),
     ])
@@ -148,7 +141,7 @@ describe('loadAll', () => {
   })
 
   it('clear 把清单一并清空——切方案时不留下上一份的待确认项', async () => {
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# PRD', null, [
         { id: 'p-1', question: '分页上限取多少？', sections: [], decider: '', importance: 'P1' },
       ]),
@@ -164,8 +157,8 @@ describe('loadAll', () => {
   it('404 时清空内容并记下原因——不继续显示上一份方案的正文', async () => {
     documents.setLocal('prd', '# 上一份方案的 PRD')
 
-    vi.mocked(documentApi.fetchDocuments).mockRejectedValue(
-      new documentApi.DocumentsNotFoundError(),
+    fake.documents.list.mockRejectedValue(
+      new DocumentsNotFoundError(),
     )
 
     await documents.loadAll(7)
@@ -178,7 +171,7 @@ describe('loadAll', () => {
   it('其它读取失败保留旧内容，只记下错误', async () => {
     documents.setLocal('prd', '# 上一版')
 
-    vi.mocked(documentApi.fetchDocuments).mockRejectedValue(new Error('网络断了'))
+    fake.documents.list.mockRejectedValue(new Error('网络断了'))
 
     await documents.loadAll(7)
 
@@ -188,7 +181,7 @@ describe('loadAll', () => {
 
   it('切换方案时先发的响应后到也不会污染（序号守卫）', async () => {
     let releaseFirst: (records: DocumentRecord[]) => void = () => {}
-    vi.mocked(documentApi.fetchDocuments)
+    fake.documents.list
       .mockImplementationOnce(
         () =>
           new Promise<DocumentRecord[]>((resolve) => {
@@ -214,7 +207,7 @@ describe('loadAll', () => {
     // 手改还在防抖窗口里，没有发出去
     documents.save('prd', '刚敲的字')
 
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([makeRecord('prd', '后端的旧版')])
+    fake.documents.list.mockResolvedValue([makeRecord('prd', '后端的旧版')])
     await documents.loadAll(3)
 
     expect(documents.contentOf('prd')).toBe('刚敲的字')
@@ -227,20 +220,20 @@ describe('reload / attach', () => {
 
     await documents.reload()
 
-    expect(documentApi.fetchDocuments).toHaveBeenCalledWith(5)
+    expect(fake.documents.list).toHaveBeenCalledWith(5)
   })
 
   it('还没有归属（新建中）时 reload 不发请求', async () => {
     await documents.reload()
 
-    expect(documentApi.fetchDocuments).not.toHaveBeenCalled()
+    expect(fake.documents.list).not.toHaveBeenCalled()
   })
 
   it('attach 只登记归属，不发起请求（方案刚建出来时后端还没有文档）', () => {
     documents.attach(9)
 
     expect(documents.solutionId).toBe(9)
-    expect(documentApi.fetchDocuments).not.toHaveBeenCalled()
+    expect(fake.documents.list).not.toHaveBeenCalled()
   })
 })
 
@@ -250,11 +243,11 @@ describe('save（用户手改）', () => {
 
     documents.save('prd', '# 改过的 PRD')
     expect(documents.contentOf('prd')).toBe('# 改过的 PRD')
-    expect(documentApi.saveDocument).not.toHaveBeenCalled()
+    expect(fake.documents.save).not.toHaveBeenCalled()
 
     await advanceDebounce()
     // 版本锁（#81）：保存时带上「我以为的当前版本号」（这里还没加载过文档，故为 0）
-    expect(documentApi.saveDocument).toHaveBeenCalledWith(3, 'prd', '# 改过的 PRD', 0)
+    expect(fake.documents.save).toHaveBeenCalledWith(3, 'prd', '# 改过的 PRD', 0)
   })
 
   it('连续输入合并成一次请求，只发最后那一版', async () => {
@@ -265,8 +258,8 @@ describe('save（用户手改）', () => {
     documents.save('prd', '第二版')
     await advanceDebounce()
 
-    expect(documentApi.saveDocument).toHaveBeenCalledTimes(1)
-    expect(documentApi.saveDocument).toHaveBeenCalledWith(3, 'prd', '第二版', 0)
+    expect(fake.documents.save).toHaveBeenCalledTimes(1)
+    expect(fake.documents.save).toHaveBeenCalledWith(3, 'prd', '第二版', 0)
   })
 
   it('方案还没有 id 时不排队——没有方案可挂，发出去只会 404', async () => {
@@ -274,7 +267,7 @@ describe('save（用户手改）', () => {
 
     await advanceDebounce()
 
-    expect(documentApi.saveDocument).not.toHaveBeenCalled()
+    expect(fake.documents.save).not.toHaveBeenCalled()
     // 本地仍然更新了：界面不该因为「还没建方案」而看不到自己敲的字
     expect(documents.contentOf('prd')).toBe('# 还没有方案')
   })
@@ -283,7 +276,7 @@ describe('save（用户手改）', () => {
     let concurrent = 0
     let maxConcurrent = 0
     const resolvers: Array<() => void> = []
-    vi.mocked(documentApi.saveDocument).mockImplementation(async (_id, kind, content) => {
+    fake.documents.save.mockImplementation(async (_id, kind, content) => {
       concurrent += 1
       maxConcurrent = Math.max(maxConcurrent, concurrent)
       await new Promise<void>((resolve) => resolvers.push(resolve))
@@ -294,18 +287,18 @@ describe('save（用户手改）', () => {
     documents.attach(3)
     documents.save('prd', '第一版')
     await advanceDebounce()
-    expect(documentApi.saveDocument).toHaveBeenCalledTimes(1)
+    expect(fake.documents.save).toHaveBeenCalledTimes(1)
 
     // 在途期间又改了一次：此刻绝不能并发再发一个请求
     documents.save('prd', '第二版')
     await advanceDebounce()
-    expect(documentApi.saveDocument).toHaveBeenCalledTimes(1)
+    expect(fake.documents.save).toHaveBeenCalledTimes(1)
 
     // 放行第一个：补存自动接手
     resolvers.shift()?.()
     await flushPromises()
-    expect(documentApi.saveDocument).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(documentApi.saveDocument).mock.calls[1]?.[2]).toBe('第二版')
+    expect(fake.documents.save).toHaveBeenCalledTimes(2)
+    expect(fake.documents.save.mock.calls[1]?.[2]).toBe('第二版')
 
     resolvers.shift()?.()
     await flushPromises()
@@ -315,7 +308,7 @@ describe('save（用户手改）', () => {
   })
 
   it('保存失败时改动留在队列里，下一次变更会重试', async () => {
-    vi.mocked(documentApi.saveDocument).mockRejectedValueOnce(new Error('网络断了'))
+    fake.documents.save.mockRejectedValueOnce(new Error('网络断了'))
 
     documents.attach(3)
     documents.save('prd', '第一版')
@@ -329,13 +322,13 @@ describe('save（用户手改）', () => {
     documents.save('prd', '第二版')
     await advanceDebounce()
 
-    expect(documentApi.saveDocument).toHaveBeenLastCalledWith(3, 'prd', '第二版', 0)
+    expect(fake.documents.save).toHaveBeenLastCalledWith(3, 'prd', '第二版', 0)
     expect(documents.hasPendingSave()).toBe(false)
     expect(documents.saveError).toBe('')
   })
 
   it('方案不可见（404）时不反复重试，只把原因呈现给用户', async () => {
-    vi.mocked(documentApi.saveDocument).mockRejectedValue(new documentApi.DocumentsNotFoundError())
+    fake.documents.save.mockRejectedValue(new DocumentsNotFoundError())
 
     documents.attach(3)
     documents.save('prd', '第一版')
@@ -347,8 +340,8 @@ describe('save（用户手改）', () => {
   })
 
   it('版本号对不上（409）：拒绝覆盖、不重试，提示刷新后重试（改动留在本地）', async () => {
-    vi.mocked(documentApi.saveDocument).mockRejectedValue(
-      new documentApi.DocumentVersionConflictError('正文已被更新，请刷新后重试'),
+    fake.documents.save.mockRejectedValue(
+      new DocumentVersionConflictError('正文已被更新，请刷新后重试'),
     )
 
     documents.attach(3)
@@ -359,21 +352,21 @@ describe('save（用户手改）', () => {
     expect(documents.saveError).toBe('正文已被更新，请刷新后重试')
     // 旧内容不回队列：再试一次就是把刚生成的新正文覆盖回去
     expect(documents.hasPendingSave()).toBe(false)
-    expect(documentApi.saveDocument).toHaveBeenCalledTimes(1)
+    expect(fake.documents.save).toHaveBeenCalledTimes(1)
     // 但用户的字还在工作副本里——不静默丢改动
     expect(documents.contentOf('prd')).toBe('# 基于旧版的手改')
 
     // 冲突未解除期间继续输入也不排队（否则每敲一次就发一次注定被拒的写）
     documents.save('prd', '# 又改了一笔')
     await advanceDebounce()
-    expect(documentApi.saveDocument).toHaveBeenCalledTimes(1)
+    expect(fake.documents.save).toHaveBeenCalledTimes(1)
     expect(documents.contentOf('prd')).toBe('# 又改了一笔')
 
     // 刷新（重新拉文档）拿到库里的新版本号后才解除封锁，之后的手改带新版本号排队
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       { ...makeRecord('prd', '# 新生成的正文'), versionNo: 2 },
     ])
-    vi.mocked(documentApi.saveDocument).mockImplementation(async (_id, kind, content) => ({
+    fake.documents.save.mockImplementation(async (_id, kind, content) => ({
       ...makeRecord(kind, content),
       versionNo: 2,
     }))
@@ -382,7 +375,7 @@ describe('save（用户手改）', () => {
 
     documents.save('prd', '# 刷新之后的手改')
     await advanceDebounce()
-    expect(documentApi.saveDocument).toHaveBeenLastCalledWith(3, 'prd', '# 刷新之后的手改', 2)
+    expect(fake.documents.save).toHaveBeenLastCalledWith(3, 'prd', '# 刷新之后的手改', 2)
     expect(documents.hasPendingSave()).toBe(false)
   })
 })
@@ -395,7 +388,7 @@ describe('flushPendingSave', () => {
     // 不推进防抖窗口，直接 flush
     const flushed = await documents.flushPendingSave()
 
-    expect(documentApi.saveDocument).toHaveBeenCalledWith(3, 'prd', '# 最后一笔', 0)
+    expect(fake.documents.save).toHaveBeenCalledWith(3, 'prd', '# 最后一笔', 0)
     expect(documents.hasPendingSave()).toBe(false)
     expect(flushed).toBe(true)
   })
@@ -405,12 +398,12 @@ describe('flushPendingSave', () => {
 
     const flushed = await documents.flushPendingSave()
 
-    expect(documentApi.saveDocument).not.toHaveBeenCalled()
+    expect(fake.documents.save).not.toHaveBeenCalled()
     expect(flushed).toBe(true)
   })
 
   it('保存失败时 flush 返回 false——调用方不能把「没写成」当成成功', async () => {
-    vi.mocked(documentApi.saveDocument).mockRejectedValueOnce(new Error('网络断了'))
+    fake.documents.save.mockRejectedValueOnce(new Error('网络断了'))
     documents.attach(3)
     documents.save('prd', '第一版')
 
@@ -425,7 +418,7 @@ describe('派生状态', () => {
   it('三份正文各自决定对应的 has* 与总体的 hasAny', async () => {
     expect(documents.hasAny).toBe(false)
 
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([makeRecord('prompts', '# 提示词')])
+    fake.documents.list.mockResolvedValue([makeRecord('prompts', '# 提示词')])
     await documents.loadAll(1)
 
     expect(documents.hasPrd).toBe(false)
@@ -443,7 +436,7 @@ describe('派生状态', () => {
 
 describe('部分完成（票 #85）', () => {
   it('读回的那一版标了 partial 时，store 暴露 partialOf', async () => {
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# 半截正文', null, [], { partial: true, versionNo: 1 }),
     ])
     await documents.loadAll(1)
@@ -456,7 +449,7 @@ describe('部分完成（票 #85）', () => {
 
   it('部分完成版本不带本会话里上一版的「审核失败时间」', async () => {
     // 先读到一份审核失败的版本：本会话记下了那次失败的时间
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# 旧稿', null, [], {
         reviewFailedAt: '2026-01-02T00:00:00',
         versionNo: 1,
@@ -466,7 +459,7 @@ describe('部分完成（票 #85）', () => {
     expect(documents.reviewFailedAtOf('prd')).toBe('2026-01-02T00:00:00')
 
     // 失败收尾把半截正文落成一版部分完成：服务端这一版既没有结论、也没有失败记录
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# 半截正文', null, [], { partial: true, versionNo: 2 }),
     ])
     await documents.loadAll(1)
@@ -478,12 +471,12 @@ describe('部分完成（票 #85）', () => {
   })
 
   it('手改部分完成的正文之后，标记仍在（它描述的仍是同一份不完整正文）', async () => {
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# 半截正文', null, [], { partial: true, versionNo: 1 }),
     ])
     await documents.loadAll(1)
 
-    vi.mocked(documentApi.saveDocument).mockResolvedValue(
+    fake.documents.save.mockResolvedValue(
       makeRecord('prd', '# 半截正文（改过）', null, [], { partial: true, versionNo: 1 }),
     )
     documents.save('prd', '# 半截正文（改过）')
@@ -495,7 +488,7 @@ describe('部分完成（票 #85）', () => {
 
 describe('clear', () => {
   it('清空正文、回执与归属', async () => {
-    vi.mocked(documentApi.fetchDocuments).mockResolvedValue([
+    fake.documents.list.mockResolvedValue([
       makeRecord('prd', '# PRD', makeRunSummary('prd-req')),
     ])
     await documents.loadAll(1)
@@ -510,7 +503,7 @@ describe('clear', () => {
 
   it('让在途的读取结果作废——它的响应属于上一份方案', async () => {
     let release: (records: DocumentRecord[]) => void = () => {}
-    vi.mocked(documentApi.fetchDocuments).mockImplementationOnce(
+    fake.documents.list.mockImplementationOnce(
       () =>
         new Promise<DocumentRecord[]>((resolve) => {
           release = resolve

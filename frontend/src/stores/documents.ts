@@ -23,12 +23,9 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import {
-  DocumentVersionConflictError,
-  DocumentsNotFoundError,
-  fetchDocuments,
-  saveDocument,
-} from '@/services/documentService'
+import { backend } from '@/services/backend'
+import { DocumentsNotFoundError, DocumentVersionConflictError } from '@/services/errors'
+import { createSingleFlightSaver } from '@/utils/singleFlightSaver'
 import type {
   DerivedFrom,
   DocumentKind,
@@ -161,62 +158,28 @@ export const useDocumentsStore = defineStore('documents', () => {
   // 内部：防抖与并发控制
   // ------------------------------------------------------------------
 
-  let timer: number | undefined
-
   /**
    * 待写入后端的改动：`种类 -> 最新正文`。
    *
-   * 用「最新值」而不是「所有版本排队」：同一份文档连改三遍，只有最后一遍值得发出去，
-   * 中间那两遍没有任何意义。这也让「保存失败后重试」天然正确——重试的是当前内容。
+   * 用「最新值」而不是「所有版本排队」：同一份文档连改三遍，只有最后一遍值得发出去。
    */
   const pending = new Map<DocumentKind, string>()
 
-  /** 是否有待写入的改动（保存失败时保持置位，等下一次变更或 `flushPendingSave` 再试） */
-  let dirty = false
-
-  /**
-   * 改动版本号：每标记一次「有改动待落库」自增。
-   *
-   * 用于回答「在途的那次保存，是否覆盖了它启动之后才发生的改动」。与 `solutions.ts`
-   * 同款：用版本号而不是布尔位，是为了让**保存失败**（版本没变）不会立刻触发重试。
-   */
-  let changeEpoch = 0
-
-  /** 在途的保存请求；`flushPendingSave` 靠它等到保存链排空 */
-  let inFlight: Promise<void> | null = null
-
-  /**
-   * 本轮保存链里有没有失败（网络 / 版本冲突都算）。
-   *
-   * `flushPendingSave` 的返回值要回答「保存链是不是干净地排空了」：`stores/documentVersions.ts`
-   * 在「存为新版本 / 恢复」之前会先冲掉手改，冲不干净就不该继续——否则会在「内容没落库」
-   * 的前提下弹出「已存为新版本」的成功提示（保存失败不能显示成功）。
-   */
+  /** 本轮保存链里有没有失败（网络 / 版本冲突都算） */
   let saveFailed = false
 
-  /**
-   * 版本锁拒绝了写入的种类（票 #81）。
-   *
-   * 它在 `reload` / `loadAll` 之后清空：这时本地看到的才是库里的新版本。在此之前
-   * **不再把手改排进队列**——带着旧版本号重试只会被后端一次次拒绝，而万一后端放行就是
-   * 把别人刚写好的正文覆盖掉。用户的改动仍留在工作副本里（不静默丢），提示让他刷新。
-   */
+  /** 版本锁拒绝了写入的种类（票 #81）：在 `reload` / `loadAll` 之后清空 */
   const conflicted = new Set<DocumentKind>()
 
-  /**
-   * 加载请求的序号：只有最新一次加载的结果才允许落地。
-   *
-   * 切换方案时可能有两个 `loadAll` 在飞（打开 A 之后马上切到 B），先发的那个若后到，
-   * 会把 B 的正文盖成 A 的。序号让过期结果自己作废，不必去猜网络顺序。
-   */
+  /** 加载请求的序号：只有最新一次加载的结果才允许落地 */
   let loadToken = 0
 
-  function clearTimer(): void {
-    if (timer !== undefined) {
-      window.clearTimeout(timer)
-      timer = undefined
-    }
-  }
+  /** 防抖 + 单飞保存器（与 `stores/solutions.ts` 共用 `utils/singleFlightSaver.ts`） */
+  const saver = createSingleFlightSaver({
+    debounceMs: DOCUMENT_SAVE_DEBOUNCE_MS,
+    run: saveNow,
+    hasExtraPending: () => pending.size > 0,
+  })
 
   // ------------------------------------------------------------------
   // 读
@@ -236,7 +199,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     loading.value = true
     saveError.value = ''
     try {
-      const records = await fetchDocuments(id)
+      const records = await backend().documents.list(id)
       if (token !== loadToken) return
       const nextContents = emptyContents()
       const nextSummaries = emptySummaries()
@@ -382,81 +345,39 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (solutionId.value === null) return
     if (conflicted.has(kind)) return
     pending.set(kind, content)
-    dirty = true
-    changeEpoch += 1
-    clearTimer()
-    timer = window.setTimeout(() => {
-      timer = undefined
-      scheduleSave()
-    }, DOCUMENT_SAVE_DEBOUNCE_MS)
+    saver.markDirty()
   }
 
-  /**
-   * 发起一次保存——**所有落库动作的唯一入口**，保证任一时刻至多一个请求在途。
-   *
-   * 在途时直接返回：期间发生的改动会体现在 `changeEpoch` 上，由收尾逻辑决定要不要补存。
-   */
-  function scheduleSave(): void {
-    if (inFlight) return
-    clearTimer()
-    const epochAtStart = changeEpoch
-    inFlight = saveNow().finally(() => {
-      inFlight = null
-      if (changeEpoch !== epochAtStart) scheduleSave()
-    })
-  }
-
-  /**
-   * 把待写队列里的内容逐个发给后端。
-   *
-   * 一次只发一条（单飞）：三份文档同属一份方案，并发写没有收益，反而让失败重试的
-   * 记账变复杂。失败的那条放回队列——**内容还在本地，下一次变更或 flush 会再试**，
-   * 用户不会因为一次网络抖动就丢掉刚敲的字。
-   *
-   * **版本冲突是例外**（票 #81）：那条**不放回队列**。冲突的含义是「库里已经有了更新
-   * 的一版」，再试一次就是拿旧内容覆盖新正文——所以只提示「请刷新后重试」，并把这种类
-   * 封锁到下一次 `loadAll`（拿到库里的新版本号）为止。本地内容不回滚：不静默丢改动。
-   *
-   * 每次保存都带 `expectedVersionNo`（本 store 以为的当前版本号）：手改与生成任务在同一
-   * 份文档上赛跑时，由后端那道版本锁决定谁有资格写，而不是「后到的覆盖先到的」。
-   */
-  async function saveNow(): Promise<void> {
+  async function saveNow(): Promise<boolean> {
     saveFailed = false
     const batch = [...pending.entries()]
     let savedPrd = false
     for (const [kind, content] of batch) {
       const id = solutionId.value
-      if (id === null) return
+      if (id === null) return true
       pending.delete(kind)
       try {
-        const record = await saveDocument(
+        const record = await backend().documents.save(
           id,
           kind,
           content,
           reviewSnapshots.value[kind].versionNo,
         )
         saveError.value = ''
-        // 当前版本号以写入结果为准：首次手改会在后端建出版本 1，下一笔保存必须带 1
-        // 而不是还拿 0 去比对（否则自己把自己锁在冲突里）。
         reviewSnapshots.value[kind] = {
           ...reviewSnapshots.value[kind],
           versionNo: record.versionNo,
-          // 手改不会让「这一版不完整」这件事消失（部分完成的正文仍是那一份），
-          // 因此标记以写入结果为准，与版本号一起对齐。
           partial: record.partial,
         }
-        // 这一份真的写进库了——报告一次内容变更，让方案列表的时间与排序跟着走
         markContentWritten()
         if (kind === 'prd') savedPrd = true
       } catch (error) {
         saveFailed = true
         if (error instanceof DocumentsNotFoundError) {
-          // 方案没了：再重试也没有意义，记下原因让用户知道
           saveError.value = error.message
           continue
         }
         if (error instanceof DocumentVersionConflictError) {
-          // 正文已被更新：**不覆盖、不重试**。本地改动保留，等用户刷新后重来。
           conflicted.add(kind)
           saveError.value = error.message
           continue
@@ -465,45 +386,30 @@ export const useDocumentsStore = defineStore('documents', () => {
         saveError.value = error instanceof Error ? error.message : '保存文档失败'
       }
     }
-    // 只要队列空了就认为「本轮改动已处理完」；失败的那几条已放回队列，
-    // 由 `dirty` 保持置位（不清），留给下一次变更或 flush 重试。
-    dirty = pending.size > 0
-    // PRD 正文变了 → 下游是否过期要重算。拉一次拿后端算好的 stale 标记；
-    // 不 await，避免把「保存」这个动作拖成两次往返。
     if (savedPrd) void reload()
+    return pending.size === 0
   }
 
   /**
    * 立即保存（若有待保存的改动），并等待保存链彻底排空。
-   *
-   * 用在「即将切换方案 / 离开页面」这类时机：防抖窗口里可能还压着一次未发出的保存，
-   * 不等它就走，最后一次改动就丢了。
-   *
-   * Returns:
-   *   `true` = 队列清空且本轮没有失败；`false` = 至少一条没写成功（网络 / 版本冲突）。
-   *   调用方（版本抽屉的「存为新版本 / 恢复」）据此决定要不要继续——
-   *   **保存失败不能显示成功**。
+   * Returns: `true` = 队列清空且本轮没有失败；`false` = 至少一条没写成功（网络 / 版本冲突）。
    */
   async function flushPendingSave(): Promise<boolean> {
-    clearTimer()
-    if (dirty || pending.size > 0) scheduleSave()
-    while (inFlight) await inFlight
+    await saver.flush()
     return pending.size === 0 && !saveFailed
   }
 
   /** 供测试与调试：是否有尚未落库的改动 */
   function hasPendingSave(): boolean {
-    return dirty || pending.size > 0
+    return saver.hasPending()
   }
 
   /** 清空工作副本并复位队列（「重新开始」/「删除方案」时用） */
   function clear(): void {
-    clearTimer()
     pending.clear()
-    dirty = false
+    saver.cancel({ clearDirty: true, bumpEpoch: true })
     conflicted.clear()
     saveFailed = false
-    changeEpoch += 1
     contents.value = emptyContents()
     runSummaries.value = emptySummaries()
     pendingItems.value = emptyPending()
@@ -512,7 +418,6 @@ export const useDocumentsStore = defineStore('documents', () => {
     reviewSnapshots.value = emptyReviewSnapshots()
     solutionId.value = null
     saveError.value = ''
-    // 让在途的加载结果作废：它的响应属于上一份方案，落地会把空内容又填回去
     loadToken += 1
   }
 
