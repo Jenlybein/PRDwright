@@ -30,6 +30,7 @@ from backend.core.errors import AppError, ErrorCode
 from backend.core.runtime_config import get_runtime_config
 from backend.services.doc_skeleton import (
     DocSection,
+    extract_headings,
     join_sections,
     normalize_heading,
     resolve_where,
@@ -44,7 +45,6 @@ from backend.services.document_products import (
 from backend.services.llm_factory import StreamingChatModel
 from backend.services.llm_utils import extract_json_object
 from backend.services.pending_items import (
-    PendingBlockSuppressor,
     extract,
     finalize_items,
     render_spec,
@@ -65,7 +65,7 @@ from backend.services.review_defects import (
     render_pending_list,
     render_pending_section,
 )
-from backend.services.stream_reply import astream_text, collect_reply
+from backend.services.stream_reply import astream_filtered_text, astream_text
 
 logger = logging.getLogger(__name__)
 
@@ -302,42 +302,6 @@ def parse_review_text(raw: str, *, allow_missing_pending: bool = False) -> Docum
         issues=normalized_issues,
         instruction=instruction,
     )
-
-
-async def review_whole_document(
-    llm: StreamingChatModel,
-    *,
-    document: str,
-    writing_rules: str,
-    requirements: str,
-    section_titles: str = "",
-) -> DocumentReviewResult | None:
-    """对一份完整文档做一次审核（**不流式**，只给需要结论的调用方用）。
-
-    返回 `None` 表示「没审成」：正文为空或调用失败。调用方应按「通过」处理，
-    不要因此把任务判失败。
-
-    面向用户的生成链路不要用这个函数——它全程静默，用户只能干等。那边走
-    `stream_review_and_rewrite`，审核与改写的增量会实时推给前端。
-    """
-    messages = review_messages(
-        document=document,
-        writing_rules=writing_rules,
-        requirements=requirements,
-        section_titles=section_titles,
-    )
-    if messages is None:
-        return None
-    try:
-        raw = await collect_reply(llm, messages)
-    except Exception:  # noqa: BLE001 - 审核失败按通过处理
-        logger.warning(
-            "整篇文档审核失败，按通过处理",
-            exc_info=True,
-            extra={"event": "doc.review_degraded"},
-        )
-        return None
-    return parse_review_text(raw)
 
 
 def rewrite_whole_document_messages(
@@ -705,11 +669,9 @@ async def _stream_whole_rewrite(
     事件序列与改造前**逐字一致**：若干 `stage_chunk(rewriting)` → 一条
     `part{replace}`。改写失败保留初稿，不抛异常。
     """
-    # 改写稿里同样可能有待确认标记块：实时增量先过抑制器，别把哨兵漏到界面上
-    suppressor = PendingBlockSuppressor()
     chunks: list[str] = []
     try:
-        async for delta in astream_text(
+        async for clean in astream_filtered_text(
             llm,
             rewrite_whole_document_messages(
                 document=document,
@@ -719,14 +681,9 @@ async def _stream_whole_rewrite(
                 solution_context=solution_context,
                 skill_artifacts=skill_artifacts,
             ),
+            raw_chunks=chunks,
         ):
-            chunks.append(delta)
-            clean = suppressor.feed(delta)
-            if clean:
-                yield stage_chunk_event("rewriting", clean, doc_type)
-        trailing = suppressor.flush()
-        if trailing:
-            yield stage_chunk_event("rewriting", trailing, doc_type)
+            yield stage_chunk_event("rewriting", clean, doc_type)
 
         rewritten_text = "".join(chunks).strip()
         if rewritten_text:
@@ -793,7 +750,6 @@ async def _stream_section_rewrites(
     （前端只在换阶段时清空，而两步同属 `rewriting`）。这是罕见路径，宁可面板上
     多一段，也不能把正文改坏。
     """
-    suppressor = PendingBlockSuppressor()
     final_sections = list(plan.sections)
     rewritten_headings: list[str] = []
     new_items: list[dict[str, Any]] = []
@@ -805,7 +761,7 @@ async def _stream_section_rewrites(
         )
         chunks: list[str] = []
         try:
-            async for delta in astream_text(
+            async for clean in astream_filtered_text(
                 llm,
                 section_rewrite_messages(
                     section_heading=target.heading,
@@ -816,14 +772,9 @@ async def _stream_section_rewrites(
                     solution_context=solution_context,
                     skill_artifacts=skill_artifacts,
                 ),
+                raw_chunks=chunks,
             ):
-                chunks.append(delta)
-                clean = suppressor.feed(delta)
-                if clean:
-                    yield stage_chunk_event("rewriting", clean, doc_type)
-            trailing = suppressor.flush()
-            if trailing:
-                yield stage_chunk_event("rewriting", trailing, doc_type)
+                yield stage_chunk_event("rewriting", clean, doc_type)
         except Exception:  # noqa: BLE001 - 单节失败不影响其它节
             logger.warning(
                 "章节 %s 改写失败，保留原稿",
@@ -1119,3 +1070,93 @@ async def stream_review_only(
             ErrorCode.LLM_UPSTREAM_ERROR, f"{context.label}审核返回的判定无法解析，请再试一次"
         )
     yield review_event(context.doc_kind, parse_review_text(raw, allow_missing_pending=True))
+
+
+async def stream_fix_and_rereview(
+    llm: StreamingChatModel,
+    *,
+    review_llm: StreamingChatModel,
+    context: ProductContext,
+    document: str,
+    conclusion: dict[str, Any] | None,
+    pending_items: list[dict[str, Any]] | None = None,
+) -> AsyncIterator[StreamEvent]:
+    """按审核结论修复文档并在修复后重审一次（票 #109：审核/改写/修复闭环全部收口在本模块）。"""
+    if not (document or "").strip():
+        raise AppError(ErrorCode.INVALID_REQUEST, "这份文档还没有正文，无法按结论修复")
+    review = conclusion_to_review(conclusion)
+
+    yield StreamEvent(
+        type="stage",
+        content=f"正在按审核结论重写{context.label}…",
+        data={"stage": "writing", "doc_type": context.doc_type},
+    )
+
+    chunks: list[str] = []
+    try:
+        async for clean in astream_filtered_text(
+            llm,
+            fix_messages(
+                document=document,
+                review=review,
+                writing_rules=context.writing_rules,
+                upstream=context.upstream,
+                pending_items=pending_items,
+                doc_kind=context.doc_kind,
+                solution_context=context.solution_context,
+                skill_artifacts=context.skill_artifacts,
+            ),
+            raw_chunks=chunks,
+        ):
+            yield StreamEvent(type="chunk", content=clean, data={"doc_type": context.doc_type})
+    except Exception as exc:  # noqa: BLE001 - 重写失败必须判失败（正文与版本都不动）
+        logger.warning(
+            "%s按结论修复失败，正文与版本都不动",
+            context.label,
+            exc_info=True,
+            extra={"event": "doc.fix_failed"},
+        )
+        raise AppError(
+            ErrorCode.LLM_UPSTREAM_ERROR, f"{context.label}修复没有跑成：{exc}"
+        ) from exc
+
+    rewritten = "".join(chunks).strip()
+    if not rewritten:
+        raise AppError(
+            ErrorCode.LLM_UPSTREAM_ERROR, f"{context.label}修复没有产出正文，请再试一次"
+        )
+    final_reply, items = extract(rewritten)
+    if not final_reply.strip():
+        raise AppError(
+            ErrorCode.LLM_UPSTREAM_ERROR, f"{context.label}修复产出的正文为空，请再试一次"
+        )
+    yield StreamEvent(
+        type="part",
+        content="",
+        data={"text": final_reply, "replace": True},
+    )
+
+    # 修复后重审：只审不改，沿用同一份全文共享前缀，失败降级为「没有结论」（正文照落库）。
+    try:
+        async for event in stream_review_only(
+            review_llm,
+            context=context,
+            document=final_reply,
+            section_titles="\n".join(extract_headings(final_reply)),
+            pending_items=items,
+        ):
+            yield event
+    except Exception:  # noqa: BLE001 - 正文已经写好了，这次重审是加成，不该连坐
+        logger.warning(
+            "%s修复后的重审没有跑成：正文照落库，结论留空",
+            context.label,
+            exc_info=True,
+            extra={"event": "doc.fix_rereview_failed"},
+        )
+        yield review_event(context.doc_kind, None)
+
+    yield StreamEvent(
+        type="done",
+        content="",
+        data={"reply": final_reply, "pending_items": items},
+    )

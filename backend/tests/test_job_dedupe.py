@@ -30,7 +30,7 @@ from fakes import ScriptedLLM
 
 from backend.core import clock
 from backend.core.contracts import StreamEvent
-from backend.services import document_service, job_dedupe, job_runtime, job_service, job_ticket
+from backend.services import document_service, llm_factory, job_dedupe, job_runtime, job_service, job_ticket
 
 # 等待后台任务收尾的上限：正常在毫秒级完成，留足余量以免慢机器上偶发失败。
 _SETTLE_TIMEOUT_SECONDS = 10.0
@@ -343,7 +343,7 @@ def _no_real_llm(monkeypatch) -> None:
         raise AssertionError("测试不应触网调用真实 LLM")
 
 
-    monkeypatch.setattr(document_service, "get_llm", _boom)
+    monkeypatch.setattr(llm_factory, "get_llm", _boom)
 
 
 def test_two_identical_http_submissions_share_one_running_job(client, monkeypatch):

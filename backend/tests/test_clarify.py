@@ -39,7 +39,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-    monkeypatch.setattr(document_service, "get_llm", _boom)
     yield
 
 
@@ -159,11 +158,12 @@ def test_clarify_writes_the_rewritten_body_and_recomputes_pending(client, monkey
     uid = _alice_id()
     solution_id = _create_solution(client)
     # 先放一份「上一轮生成」的文档：正文 + 旧清单
-    document_store.commit_generated(
+    document_store.write_document(
         uid,
         solution_id,
         "prd",
         _ORIGINAL_PRD,
+        mode="append",
         pending_items=[{"id": "p-1", "question": "分页上限取多少？", "sections": ["1"], "decider": ""}],
     )
 
@@ -286,9 +286,9 @@ def test_clarify_does_not_invalidate_downstream(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", _ORIGINAL_PRD)
-    document_store.save_document(uid, solution_id, "api_docs", "# 接口文档")
-    document_store.save_document(uid, solution_id, "prompts", "# 提示词")
+    document_store.write_document(uid, solution_id, "prd", _ORIGINAL_PRD, mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 接口文档", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 提示词", mode="manual")
 
     _fake_service(monkeypatch, ScriptedLLM([_REWRITTEN_PRD]))
     _run_job(
@@ -311,9 +311,9 @@ def test_optimize_does_not_invalidate_downstream(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# PRD")
-    document_store.save_document(uid, solution_id, "api_docs", "# 旧接口文档")
-    document_store.save_document(uid, solution_id, "prompts", "# 提示词")
+    document_store.write_document(uid, solution_id, "prd", "# PRD", mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 旧接口文档", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 提示词", mode="manual")
 
     _fake_service(monkeypatch, ScriptedLLM(["# 优化后的接口文档"]))
     _run_job(
@@ -342,8 +342,8 @@ def test_clarify_run_summary_lands_on_the_target_document(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# PRD")
-    document_store.save_document(uid, solution_id, "api_docs", "# 旧接口文档")
+    document_store.write_document(uid, solution_id, "prd", "# PRD", mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 旧接口文档", mode="manual")
 
     _fake_service(monkeypatch, ScriptedLLM(["# 接口文档\n\n正文"]))
     _run_job(

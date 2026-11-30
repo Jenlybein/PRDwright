@@ -45,7 +45,7 @@ def test_artifacts_follow_skill_declaration(temp_skills_root) -> None:
     artifacts = _load_prd_artifacts()
 
     assert artifacts is not None
-    assert set(artifacts) == {"field_schema", "writing_rules"}
+    assert set(artifacts) == {"overview", "field_schema", "writing_rules"}
     assert artifacts["writing_rules"].startswith("初始内容")
 
 

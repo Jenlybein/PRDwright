@@ -87,9 +87,9 @@ def _seed_alice(client) -> int:
     register(client, "alice")
     solution_id = _new_solution(client, "支付方案")
     owner_id = _user_id("alice")
-    document_store.commit_generated(owner_id, solution_id, "prd", "# 第一版")
-    document_store.commit_generated(owner_id, solution_id, "prd", "# 第二版")
-    document_store.commit_generated(owner_id, solution_id, "prompts", "第一步：建表")
+    document_store.write_document(owner_id, solution_id, "prd", "# 第一版", mode="append")
+    document_store.write_document(owner_id, solution_id, "prd", "# 第二版", mode="append")
+    document_store.write_document(owner_id, solution_id, "prompts", "第一步：建表", mode="append")
     with session_scope() as session:
         ChatTurnRepository(session).create(
             owner_id, solution_id, stage="chat", role="user", content="要支持退款吗？"

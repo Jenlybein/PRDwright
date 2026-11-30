@@ -100,7 +100,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-    monkeypatch.setattr(document_service, "get_llm", _boom)
 
 
 @pytest.fixture(autouse=True)
@@ -871,89 +870,6 @@ def test_only_prompts_carries_the_example_carve_out():
     assert "与已声明能力直接对应的接口算合理补充" in api_rules
 
 
-def test_api_docs_prompt_forces_the_machine_readable_pending_block():
-    """接口文档必须写标记块清单：只写取舍表时容器是空的（2026-11-19 实测 `pending_items = []`）。"""
-    template = prompts.API_DOCS_GENERATION_PROMPT
-    assert "<!-- PENDING:BEGIN -->" in template
-    assert "取舍表" in template
-    # 题干必须是人话，不是 id/topic/context 拼接
-    assert "不要" in template and "topic" in template
-
-
-def test_api_docs_prompt_forbids_self_invented_codes_and_quotas():
-    """接口文档不能自拟错误码与限流额度（2026-11-19 走查：50010–50012、41003、10 次/分钟 被写成既定事实）。
-
-    判据能抓到（4 条 high），但**生成侧不该先写死**——写死之后改写也未必收得干净。
-    """
-    template = prompts.API_DOCS_GENERATION_PROMPT
-    assert "错误码只写两类" in template
-    assert "不要写具体数字" in template
-    assert "限流额度同理" in template
-    assert "字段清单只写上游给出的" in template
-    # 字段名也只能来自上游：自造 fieldKey 一样会被判编造（第二轮实测 3 条 high）
-    assert "不要自行命名接口 / 模型字段" in template
-    assert "fieldKey" in template
-
-
-def test_rewrite_prompt_forbids_trimming_the_document():
-    """改写只允许修正被点名的问题，不许「顺手精简」——线上实测接口文档被删掉一半。"""
-    template = prompts.DOC_REWRITE_PROMPT
-    assert "不得删减篇幅" in template
-
-
-def test_prompts_prompt_references_upstream_by_title_not_by_number():
-    """提示词套件引用上游必须用标题：编号会随上游改写而错位（一次审核 6 条 high 全是这个）。"""
-    template = prompts.PROMPTS_GENERATION_PROMPT
-    assert "引用上游用标题、不用编号" in template
-    assert "不要" in template and "3.2" in template
-
-
-def test_api_docs_prompt_keeps_naming_consistent_and_paths_verbless():
-    """同一份文档里声明 snake_case、示例写驼峰 = 自相矛盾（线上实测 2 条 high）。
-
-    路径里塞动词（`/prd/generate-stream`）违反「资源名不用动词」。两条都写进生成要求，
-    而不是等审核抓——改写一轮未必收得干净。
-    """
-    template = prompts.API_DOCS_GENERATION_PROMPT
-    assert "命名口径必须前后一致" in template
-    assert "资源名不用动词" in template
-    assert "generate-stream" in template
-    # 清单块要求必须压在最后一句：模型对「最后一步」最敏感
-    tail = template.split("{pending_spec}")[0][-400:]
-    assert "追加清单块" in tail
-    assert "{pending_spec}" in template
-
-
-def test_prompts_prompt_requires_double_brace_placeholders():
-    """占位符写法连续两轮被判「口径不含」：`{变量名}` 与 `{{变量名}}` 混写。
-
-    注意断言要看**渲染后**的文本：模板本身经过 `.format()`，`{{变量名}}` 会塌成一个花括号，
-    所以提示词里的示例必须写成四个花括号，模型看到的才是双花括号。这条曾经就是根因。
-    """
-    template = prompts.PROMPTS_GENERATION_PROMPT
-    assert "双花括号" in template
-    rendered = template.format(prd_content="P", api_docs_content="A", pending_spec="S")
-    assert "`{{变量名}}`" in rendered, "模型看到的示例必须是双花括号"
-
-
-def test_prompts_guide_placeholder_example_survives_formatting():
-    """技能包那份模板同样会过 `.format()`，示例也必须写成四个花括号。"""
-    from backend.services.skill_registry import load_skill_artifacts
-
-    guide = (load_skill_artifacts("prompts") or {}).get("prompts_guide", "")
-    assert guide
-    rendered = guide.format(prd_content="P", api_docs_content="A", pending_spec="S")
-    assert "`{{变量名}}`" in rendered
-
-
-def test_rewrite_prompt_demands_elimination_not_rephrasing():
-    """单轮改写（用户已确认不加复审）唯一能靠的就是这条要求。"""
-    template = prompts.DOC_REWRITE_PROMPT
-    assert "改写是「消除」" in template
-    assert "自检" in template
-    assert "不会再有第二次改写" in template
-
-
 def test_contradiction_does_not_treat_unreadable_upstream_as_conflict():
     """「上游读不到」不是矛盾：只有与上游明确写出的内容冲突才记。"""
     table = review_defects.render_category_rules()
@@ -961,32 +877,15 @@ def test_contradiction_does_not_treat_unreadable_upstream_as_conflict():
     assert "明确写出" in table
 
 
-def test_api_docs_generation_allows_necessary_complements():
-    """生成侧与评审侧要一起放宽：只改一处会「写不让写、审又照审」。"""
-    assert "必要配套接口允许补充" in prompts.API_DOCS_GENERATION_PROMPT
-    assert "不要新增 PRD 根本没提过的能力域" in prompts.API_DOCS_GENERATION_PROMPT
-
-
-def test_all_three_generation_prompts_carry_the_same_relaxation():
-    """三份产物同一口径：允许合理补充、结构不要求与模板逐字一致。
-
-    用户反馈（2026-11-18）：「prd、接口文档、提示词都差不多这样适当放宽」。只放宽评审
-    不放宽生成，模型仍然不敢写；只放宽生成不放宽评审，写了又被判「编造」（high 还会触发
-    一次自动改写）。因此两边都要有，且三份产物都要有。
-    """
+def test_all_three_generation_prompts_carry_common_relaxation():
+    """三份产物任务信封共享同一套合理补充与末尾清单底线（ADR 0005 三层分工）。"""
     for name, template in (
-        ("PRD（技能包版）", prompts.PRD_SKILL_GENERATION_PROMPT),
-        ("PRD（内置降级版）", prompts.PRD_GENERATION_PROMPT),
+        ("PRD", prompts.PRD_GENERATION_PROMPT),
         ("接口文档", prompts.API_DOCS_GENERATION_PROMPT),
         ("提示词套件", prompts.PROMPTS_GENERATION_PROMPT),
     ):
-        assert "允许" in template, f"{name} 缺少「合理补充」的允许说明"
-        assert "（建议）" in template, f"{name} 没有要求给补充内容标「（建议）」"
-
-    # 结构灵活：PRD 与提示词套件都要写明「骨架 / 节内可增减」
-    assert "模板是骨架" in prompts.PRD_SKILL_GENERATION_PROMPT
-    assert "骨架是这八节" in prompts.PRD_GENERATION_PROMPT
-    assert "骨架是「设计原则" in prompts.PROMPTS_GENERATION_PROMPT
+        assert prompts.COMMON_GENERATION_RULES in template, f"{name} 未复用共用生成规则"
+        assert "{pending_spec}" in template, f"{name} 缺少末尾待确认清单占位符"
 
 
 # ---------------------------------------------------------------------------

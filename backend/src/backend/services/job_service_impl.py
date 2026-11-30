@@ -44,7 +44,6 @@ from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.core.runtime_config import use_config
 from backend.core.request_context import current_request_id
-from backend.repositories.chat_session_repo import ChatSessionRepository
 from backend.repositories.chat_turn_repo import ChatTurnRepository, to_history_item
 from backend.repositories.generation_job_repo import (
     ACTIVE_STATUSES,
@@ -740,65 +739,56 @@ def _request_solution_context(kind: str, request: dict[str, Any]) -> Any:
 
 
 def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
-    """按任务类型复用 `document_service` 的模块级流式入口，返回 `StreamEvent` 流。
-
-    这里只做「任务类型 → 现有生成入口」的映射，生成逻辑（提示词、审核、
-    截断检测）全部在 `document_service` / `stream_reply` 里。
-    """
+    """按任务类型复用 `document_service.get_service()` 的流式入口，返回 `StreamEvent` 流。"""
     if kind == "chat":
         return _chat_event_stream(request)
+    svc = document_service.get_service()
     sol_ctx = _request_solution_context(kind, request)
     if kind == "prd":
-        return document_service.generate_prd_from_summary_stream(
+        return svc.generate_prd_from_summary_stream(
             summary=request.get("summary"),
             requirements=request.get("requirements", "") or "",
             product_name=request.get("product_name", "") or "",
             history=request.get("history") or None,
-            # 快捷流程显式传 False（只撰写、不审不改）；`None` 时由服务层取配置
             review_enabled=request.get("review_enabled"),
             solution_context=sol_ctx,
         )
     if kind == "api_docs":
-        return document_service.generate_api_docs_stream(
+        return svc.generate_api_docs_stream(
             prd_content=request.get("prd_content", "") or "",
-            # 快捷流程显式传 False：整篇一遍过，不审也不改
             review_enabled=request.get("review_enabled"),
             solution_context=sol_ctx,
         )
     if kind == "prompts":
-        return document_service.generate_prompts_stream(
+        return svc.generate_prompts_stream(
             prd_content=request.get("prd_content", "") or "",
-            # 可选：来自「我有 PRD + 接口文档」入口。留空时生成口径与从前完全一致
             api_docs_content=request.get("api_docs_content", "") or "",
-            # 与接口文档同口径：快捷流程一遍过
             review_enabled=request.get("review_enabled"),
             solution_context=sol_ctx,
         )
     if kind == "optimize":
-        return document_service.optimize_document_stream(
+        return svc.optimize_document_stream(
             document=request.get("document", "") or "",
             instruction=request.get("instruction", "") or "",
-            # 目标产物决定注入哪一套产出规范；与回执报的技能包用同一份判断
             doc_kind=_target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
     if kind == "clarify":
-        return document_service.apply_clarification_stream(
+        return svc.apply_clarification_stream(
             document=request.get("document", "") or "",
             history=request.get("history") or None,
             doc_kind=_target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
     if kind == "auto_clarify":
-        return document_service.auto_clarify_stream(
+        return svc.auto_clarify_stream(
             document=request.get("document", "") or "",
-            # 清单是**结构化数据**：提示词怎么用它由后端决定，前端不参与措辞
             pending_items=request.get("pending_items") or [],
             doc_kind=_target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
     if kind == "review":
-        return document_service.review_document_stream(
+        return svc.review_document_stream(
             doc_kind=_target_product_kind(kind, request) or "",
             document=request.get("document", "") or "",
             prd_content=request.get("prd_content", "") or "",
@@ -811,7 +801,7 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             solution_context=sol_ctx,
         )
     if kind == "review_fix":
-        return document_service.fix_document_stream(
+        return svc.fix_document_stream(
             doc_kind=_target_product_kind(kind, request) or "",
             document=request.get("document", "") or "",
             conclusion=request.get("review_conclusion"),
@@ -829,25 +819,12 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
 
 
 def _chat_event_stream(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
-    """一轮对话的事件流：历史由后端组装，前端不再回传。"""
+    """一轮对话的事件流：无状态，历史全从 `chat_turns` 组装。"""
     return _chat_events(request)
 
 
 async def _chat_events(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
-    """驱动一轮对话，产生与文档任务同一套 `StreamEvent`。
-
-    三个关键取舍
-    ------------
-    1. **历史从 `chat_turns` 拼**，不再由前端随请求回传。前端持有历史就等于
-       前端是权威：两台机器各持一份，谁对？现在只有一个来源，且它与
-       「另一台电脑看到什么」是同一份。
-    2. **首轮把开场白存成一条 `system` 轮次**。开场白（含表单/文档内容）是喂给
-       模型却不展示给用户的那部分上下文；不存它，第二轮模型就只看到自己上一句
-       回复，完全不知道用户提交过什么。
-    3. **会话 id 只是个加速器，不是依赖**。拿它续聊命中内存记录时省一次历史重放；
-       命中不了（进程重启）时收到 `SESSION_NOT_FOUND`，就地清掉并改用历史重试——
-       这段降级原先写在前端，现在归后端：前端不该知道「会话会不会过期」。
-    """
+    """驱动一轮无状态对话（票 #109：以 `chat_turns` 为唯一历史来源，不再读写 `chat_sessions`）。"""
     owner_id = int(request.get("owner_id") or 0)
     solution_id = int(request.get("solution_id") or 0)
     stage = str(request.get("stage") or "")
@@ -856,17 +833,11 @@ async def _chat_events(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
     service = conversation_service.get_service()
 
     if chat_mode == "start":
-        # 未注册的档案在这里抛 `AppError`：它发生在流开始之前，路由层还能变成 400
         conversation_service.check_profile_key(profile_key)
         form_data = request.get("form_data")
         form_data = form_data if isinstance(form_data, dict) else {}
 
         def _persist_opening(text: str) -> None:
-            """把开场白落成 `system` 轮次（不展示，只作为后续轮次的上下文）。
-
-            本函数是**同步**的，`with` 块里没有 `await`——它是流里的一个回调，
-            数据库那几行写完就归还连接，不会握着池连接去等模型输出。
-            """
             if solution_id and text.strip():
                 with session_scope() as session:
                     ChatTurnRepository(session).create(
@@ -888,9 +859,6 @@ async def _chat_events(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
         return
 
     input_turn_id = int(request.get("input_turn_id") or 0)
-    # 历史、会话 id 各开一次短会话：两次读之间没有一致性要求（会话 id 变了，
-    # 下一轮本来就会因为 `SESSION_NOT_FOUND` 降级重放历史），而把两次读塞进
-    # 一个事务会让这段代码在流开始之前多持有一条连接。
     if input_turn_id:
         with session_scope() as session:
             rows = ChatTurnRepository(session).list_history(
@@ -902,38 +870,11 @@ async def _chat_events(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
     content = str(request.get("content") or "")
     tool_result = request.get("tool_result")
     tool_result = tool_result if isinstance(tool_result, dict) else None
-    with session_scope() as session:
-        conversation_id = ChatSessionRepository(session).get(owner_id, solution_id, stage)
 
-    def _stream(cid: str) -> AsyncIterator[StreamEvent]:
-        return service.continue_conversation_stream(
-            content,
-            conversation_id=cid or None,
-            history=history,
-            profile_key=profile_key,
-            tool_result=tool_result,
-        )
-
-    retried = False
-    cid = conversation_id
-    while True:
-        stale = False
-        async for event in _stream(cid):
-            if (
-                cid
-                and not retried
-                and event.type == "error"
-                and event.code == ErrorCode.SESSION_NOT_FOUND.value
-            ):
-                stale = True
-                break
-            yield event
-        if not stale:
-            return
-        # 会话在服务内存里已不存在（重启 / 多实例）：清掉 id，改用历史重放一次。
-        # 只重试一次——再失败就是真的失败，无限重试会把一次故障放大成一次风暴。
-        retried = True
-        cid = ""
-        # 清掉失效的会话 id：短事务，块内没有 `await`。
-        with session_scope() as session:
-            ChatSessionRepository(session).set(owner_id, solution_id, stage, "")
+    async for event in service.continue_conversation_stream(
+        content,
+        history=history,
+        profile_key=profile_key,
+        tool_result=tool_result,
+    ):
+        yield event

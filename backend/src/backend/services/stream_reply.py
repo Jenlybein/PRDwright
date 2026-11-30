@@ -734,3 +734,93 @@ async def collect_reply(
     async for text in astream_text(llm, messages):
         chunks.append(text)
     return "".join(chunks).strip()
+
+
+async def astream_filtered_text(
+    llm: StreamingChatModel,
+    messages: list[BaseMessage],
+    *,
+    raw_chunks: list[str] | None = None,
+) -> AsyncIterator[str]:
+    """流式产出经过待确认标记块抑制器的干净文本增量（票 #109 唯一过滤流原语）。
+
+    无论正常收尾还是上游抛出异常，均在退出前强制 `flush()` 尾守卫缓冲，杜绝短正文
+    或最后十几个字滞留丢失；原始增量按需追加进 `raw_chunks` 供调用方做最终 `extract`。
+    """
+    from backend.services.pending_items import PendingBlockSuppressor
+
+    suppressor = PendingBlockSuppressor()
+    try:
+        async for delta in astream_text(llm, messages):
+            if raw_chunks is not None:
+                raw_chunks.append(delta)
+            clean = suppressor.feed(delta)
+            if clean:
+                yield clean
+    except BaseException:
+        trailing = suppressor.flush()
+        if trailing:
+            yield trailing
+        raise
+    trailing = suppressor.flush()
+    if trailing:
+        yield trailing
+
+
+async def filter_pending_events(
+    events: AsyncIterator[StreamEvent],
+    *,
+    emit_done: bool = True,
+    captured: dict[str, Any] | None = None,
+) -> AsyncIterator[StreamEvent]:
+    """包装 `StreamEvent` 事件流：实时抑制待确认标记块，并在 `done` / `error` / 异常三路均强制 `flush()`。
+
+    - `chunk`：经 `PendingBlockSuppressor` 过滤后透传，防止哨兵碎片露到预览区；
+    - `done`：先 `flush()` 尾字，再对完整 `reply` 调用 `pending_items.extract` 剥离标记块
+      并重算 `pending_items`；写入 `captured`（若传入）；`emit_done=True` 时发回整理后的 `done`；
+    - `error` 或底层抛异常：先 `flush()` 尾字再透传错误/重抛异常，保证部分完成（#85）不丢尾字。
+    """
+    from backend.services.pending_items import PendingBlockSuppressor, extract
+
+    suppressor = PendingBlockSuppressor()
+    last_chunk_data: dict[str, Any] = {}
+    try:
+        async for event in events:
+            if event.type == "chunk":
+                last_chunk_data = dict(event.data or {})
+                clean = suppressor.feed(event.content)
+                if clean:
+                    yield StreamEvent(type="chunk", content=clean, data=event.data)
+            elif event.type == "done":
+                trailing = suppressor.flush()
+                if trailing:
+                    yield StreamEvent(type="chunk", content=trailing, data=event.data)
+                reply = str(event.data.get("reply", ""))
+                clean_reply, items = extract(reply)
+                done_data = dict(event.data or {})
+                if captured is not None:
+                    captured["body"] = clean_reply
+                    captured["items"] = items
+                    captured["done_data"] = done_data
+                if emit_done:
+                    yield StreamEvent(
+                        type="done",
+                        content="",
+                        data={
+                            **done_data,
+                            "reply": clean_reply,
+                            "pending_items": items,
+                        },
+                    )
+            elif event.type == "error":
+                trailing = suppressor.flush()
+                if trailing:
+                    yield StreamEvent(type="chunk", content=trailing, data=event.data)
+                yield event
+            else:
+                yield event
+    except BaseException:
+        trailing = suppressor.flush()
+        if trailing:
+            yield StreamEvent(type="chunk", content=trailing, data=last_chunk_data)
+        raise

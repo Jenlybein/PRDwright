@@ -44,9 +44,9 @@ def test_export_returns_zip_with_docs_and_readme(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# PRD 正文")
-    document_store.commit_generated(owner, solution_id, "api_docs", "# 接口正文")
-    document_store.commit_generated(owner, solution_id, "prompts", "# 提示词正文")
+    document_store.write_document(owner, solution_id, "prd", "# PRD 正文", mode="append")
+    document_store.write_document(owner, solution_id, "api_docs", "# 接口正文", mode="append")
+    document_store.write_document(owner, solution_id, "prompts", "# 提示词正文", mode="append")
 
     response = _export(client, solution_id)
 
@@ -68,7 +68,7 @@ def test_export_partial_package_lists_missing(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# 只有 PRD")
+    document_store.write_document(owner, solution_id, "prd", "# 只有 PRD", mode="append")
 
     response = _export(client, solution_id)
 
@@ -97,7 +97,7 @@ def test_export_other_user_is_404(client) -> None:
     register(client, username="alice")
     solution_id = _new_solution(client)
     owner = _user_id("alice")
-    document_store.commit_generated(owner, solution_id, "prd", "# PRD")
+    document_store.write_document(owner, solution_id, "prd", "# PRD", mode="append")
 
     register(client, username="bob")
     login(client, username="bob")

@@ -24,7 +24,7 @@ from typing import AsyncIterator
 import pytest
 from langchain_core.messages import AIMessageChunk, BaseMessage
 
-from backend.api.schemas import ConversationContinueRequest, ConversationCreateRequest
+from backend.api.schemas import JobCreateRequest, SummarySyncRequest
 from backend.core.contracts import StreamEvent
 from backend.services.conversation_service import ConversationService
 from backend.services.prompts import (
@@ -212,7 +212,7 @@ def test_unknown_profile_key_raises() -> None:
 
 def test_conversation_requests_expose_no_prompt_field() -> None:
     """接口契约里不得再有提示词字段：前端只能提交内容，不能自带提示词。"""
-    for model in (ConversationCreateRequest, ConversationContinueRequest):
+    for model in (JobCreateRequest, SummarySyncRequest):
         assert "system_prompt_override" not in model.model_fields
         assert "profile" not in model.model_fields
 
@@ -304,24 +304,40 @@ def test_unknown_profile_key_is_rejected_not_silently_ignored() -> None:
 
 
 def test_http_rejects_unknown_profile_key_with_400(client) -> None:
-    """HTTP 面：未知档案名是一个真正的 400，而不是 200 流里的一条 error 事件。
-
-    校验必须发生在**构造 SSE 响应之前**——进了流之后状态码恒为 200，前端拿不到 400，
-    只能靠错误码猜，那就等于把「你点名了一个不存在的场景」降级成「生成失败了」。
-    """
+    """HTTP 面：通过任务通道传未知档案名是一个真正的 400（旧直连路由已随 #109 退役）。"""
     from conftest import register
 
     register(client)
+    sol = client.post(
+        "/api/solutions",
+        json={"title": "测档案校验", "mode": "structured", "stage": "clarify", "data": "{}"},
+    )
+    assert sol.status_code == 201
+    sid = int(sol.json()["id"])
 
     created = client.post(
-        "/api/conversation/start-stream",
-        json={"answers": {}, "profile_key": "does-not-exist"},
+        "/api/jobs",
+        json={
+            "kind": "chat",
+            "solution_id": sid,
+            "stage": "requirement",
+            "chat_mode": "start",
+            "profile_key": "does-not-exist",
+            "form_data": {"summary": "测档案"},
+        },
     )
     assert created.status_code == 400
 
     continued = client.post(
-        "/api/conversation/continue-stream",
-        json={"content": "在吗", "profile_key": "does-not-exist"},
+        "/api/jobs",
+        json={
+            "kind": "chat",
+            "solution_id": sid,
+            "stage": "requirement",
+            "chat_mode": "continue",
+            "content": "在吗",
+            "profile_key": "does-not-exist",
+        },
     )
     assert continued.status_code == 400
 

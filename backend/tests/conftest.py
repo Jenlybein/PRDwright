@@ -66,6 +66,10 @@ def _reset_runtime_state() -> None:
     # Engine 按库路径缓存，每个用例都会换库：必须先把上一份的连接全部关掉。
     # 不关的话 Windows 上会一直握着临时库的文件句柄（pytest 清理 tmp_path 时失败），
     # 而且下一个用例可能借到**旧库**的连接——那正是 G-DB3 要防的那种串味。
+    from backend.services import llm_factory
+
+    llm_factory.clear_llm_cache()
+
     from backend.core.engine import reset_engine
 
     reset_engine()
@@ -732,6 +736,7 @@ def write_skill_package(
         lines.append(f"  - key: {key}")
         lines.append(f"    path: {relative_path}")
     (skill_dir / "skill.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(f"# {name}\n\n测试总纲。\n", encoding="utf-8")
     return skill_dir
 
 

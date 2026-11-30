@@ -83,7 +83,7 @@ def test_review_llm_uses_the_configurable_window(monkeypatch):
         seen.append(kwargs.get("max_tokens"))
         return _FakeLLM(f"mt={kwargs.get('max_tokens')}")
 
-    monkeypatch.setattr(document_service, "get_llm", _fake_get_llm)
+    monkeypatch.setattr(llm_factory, "get_llm", _fake_get_llm)
 
     service = document_service.DocumentService()
     instance = service.review_llm
@@ -106,7 +106,6 @@ def test_llm_instance_rebuilt_after_config_change(monkeypatch):
         return _FakeLLM(f"n={len(calls)}")
 
     monkeypatch.setattr(llm_factory, "get_llm", _fake_get_llm)
-    monkeypatch.setattr(document_service, "get_llm", _fake_get_llm)
 
     service = document_service.DocumentService()
     first = service.llm

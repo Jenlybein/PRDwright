@@ -50,22 +50,22 @@ def _user_message(llm: ScriptedLLM) -> str:
 
 
 def test_both_templates_declare_the_optional_input() -> None:
-    """技能包版与兜底版都要带 `{api_docs_content}`，且能按同一组变量填充。
-
-    只查「有没有」不够——真正的失败形态是 `format` 抛 `KeyError`，所以这里直接填一遍。
-    """
+    """用户消息信封声明全部占位符并能填充；`prompts-guide.md` 保持纯参考（不含占位符，#109）。"""
     guide = (load_skill_artifacts("prompts") or {}).get("prompts_guide", "")
     assert guide, "prompts-generator 技能包没加载到，这条契约就白守了"
 
-    for name, template in (("技能包", guide), ("兜底", prompts_module.PROMPTS_GENERATION_PROMPT)):
-        for placeholder in _PLACEHOLDERS:
-            assert "{%s}" % placeholder in template, f"{name}模板缺少 {{{placeholder}}}"
-        rendered = template.format(
-            prd_content="P",
-            api_docs_content="A",
-            pending_spec="S",
+    for placeholder in _PLACEHOLDERS:
+        assert "{%s}" % placeholder not in guide, f"技能包纯参考不应再含 {{{placeholder}}}"
+        assert "{%s}" % placeholder in prompts_module.PROMPTS_GENERATION_PROMPT, (
+            f"用户消息信封缺少 {{{placeholder}}}"
         )
-        assert "P" in rendered and "A" in rendered
+
+    rendered = prompts_module.PROMPTS_GENERATION_PROMPT.format(
+        prd_content="P",
+        api_docs_content="A",
+        pending_spec="S",
+    )
+    assert "P" in rendered and "A" in rendered
 
 
 def test_no_api_docs_note_is_not_empty_text() -> None:

@@ -346,53 +346,16 @@ class DocumentRepository:
         review: str | None = None,
         review_failed_at: str | None = None,
         partial: bool = False,
-        invalidate: tuple[str, ...] = (),
     ) -> DocumentVersion | None:
         """追加一条新版本并把它设为当前版本；返回新版本**模型对象**，方案不可见时返回 None。
 
-        `invalidate` 列出「被本次生成取代、应当删除」的**产物种类**（下游产物从上游正文
-        推导而来，上游重写后它们就失效了）。删除与追加**在同一事务里**完成：若分成两次
-        提交，中间那一瞬就是「新正文已到、旧下游还在」，刷新页面会看到一份自相矛盾的方案。
-        删下游文档会**级联删掉它们的版本**，无需另写删版本语句。
-
-        四步顺序不能变（环形外键 `documents.current_version_id ↔ document_versions.document_id`
-        决定的）：删下游 → **先空指针插入文档行** → 插版本行 → 再回填指针。反过来会撞上
-        「指针指向还不存在的版本」。归属不通过时第二步一行都插不进去、第三步查不到行，
-        于是整体回滚返回 None。
-
-        全程**不提交**：提交由调用方 `session_scope()` 在四步都成功之后一次性完成，
-        因此任何一步抛异常都不会留下「新版本已写、指针没动」的中间态。
-
-        `review` 是这一版正文的审核结论（JSON 文本，形状见 `document_review.review_data`）。
-        它与正文**同批写入**：结论描述的就是这一版正文，分两次写就会出现「正文换了、
-        结论还是旧的」这种无主记录。没有审核结论（没审成 / 该任务本来就不审）时为
-        `None`——**不写占位**，读侧据此显示「未审核」。
-
-        `partial` 是「这一版正文可用但不完整」（票 #85）。它与正文同批写入同一个理由：
-        标记描述的就是这一版。**它不改变审核两列**——部分完成的那一版没有结论，
-        调用方照样传 `review=None` / `review_failed_at=None`，不许把上一版的结论顺手带过来。
+        三步顺序不能变（环形外键 `documents.current_version_id ↔ document_versions.document_id`）：
+        先空指针插入文档行 → 插版本行 → 回填指针。全程不提交，由调用方 `session_scope()` 统一提交。
         """
         now = utc_now_text()
-
-        # 上限闸门（v8）：60KB 字节，放在最前面。
-        # 放在第一步之后也不算错（异常会让 `session_scope` 回滚，下游删了也会回来），
-        # 但提前拦住可以少做一次无谓的删除，且报错时数据库里什么都没动过。
         ensure_text_within_limit(content, field="文档正文")
 
-        # 第一步：删下游（同事务；归属条件防止改到别人的方案）
-        if invalidate:
-            owned_solution_ids = select(Solution.id).where(
-                Solution.id == solution_id, Solution.user_id == owner_id
-            )
-            self.session.execute(
-                delete(Document).where(
-                    Document.solution_id == solution_id,
-                    Document.kind.in_(list(invalidate)),
-                    Document.solution_id.in_(owned_solution_ids),
-                )
-            )
-
-        # 第二步：确保文档行存在（指针留空）
+        # 第一步：确保文档行存在（指针留空）
         document = self._ensure_document(owner_id, solution_id, kind, now)
         if document is None:
             return None
@@ -513,82 +476,6 @@ class DocumentRepository:
             .values(review_failed_at=at, updated_at=now)
         )
         return int(result.rowcount or 0) == 1
-
-    def update_current_version(
-        self,
-        owner_id: int,
-        solution_id: int,
-        kind: str,
-        *,
-        content: str,
-        content_sha: str,
-        expected_version_no: int | None = None,
-    ) -> bool:
-        """**就地**改写当前版本的正文，成功返回 True（不新增版本条目）。
-
-        用于用户手改：只动正文，该版本上的 `pending_items` / `last_run_summary` 原样保留
-        ——清单是模型产出的元数据，用户改几个字不构成「清单过期」。
-
-        文档行还不存在时（手改先于任何生成）会顺势建行 + 建 `version_no=1, source='manual'`，
-        保持「没有生成也能手改」这一既有语义。方案不可见时返回 False。
-
-        `expected_version_no` 给出时带版本锁：当前版本号不是「我以为那一版」就一个字都不写
-        （返回 False）。返回布尔是历史形状；需要分辨「不存在 / 版本冲突」的调用方请直接用
-        `write_current_version`（它的机器判据才是 #81 的契约）。
-        """
-        return (
-            self.write_current_version(
-                owner_id,
-                solution_id,
-                kind,
-                content=content,
-                content_sha=content_sha,
-                pending_items=None,
-                last_run_summary=None,
-                replace_generated_meta=False,
-                source="manual",
-                expected_version_no=expected_version_no,
-            )
-            == "ok"
-        )
-
-    def replace_current_version(
-        self,
-        owner_id: int,
-        solution_id: int,
-        kind: str,
-        *,
-        content: str,
-        content_sha: str,
-        pending_items: str,
-        last_run_summary: str | None,
-        source: str = "manual",
-        expected_version_no: int | None = None,
-    ) -> bool:
-        """**就地**改写当前版本，且正文 + 清单 + 回执**同批替换**（不新增版本条目）。
-
-        用于 `optimize` / `clarify`：这两者是对**同一份**文档的局部重写，不牵动下游，
-        但那三者产自同一次模型调用栈，必须整批落——分开写就会出现「清单与正文对不上」。
-
-        `source` 只在「当前版本还不存在、需要顺势建 `version_no=1`」这条兜底路径上用到。
-        版本锁语义与 `update_current_version` 相同；需要机器判据的调用方用
-        `write_current_version`。
-        """
-        return (
-            self.write_current_version(
-                owner_id,
-                solution_id,
-                kind,
-                content=content,
-                content_sha=content_sha,
-                pending_items=pending_items,
-                last_run_summary=last_run_summary,
-                replace_generated_meta=True,
-                source=source,
-                expected_version_no=expected_version_no,
-            )
-            == "ok"
-        )
 
     def write_current_version(
         self,

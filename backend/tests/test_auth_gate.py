@@ -18,16 +18,11 @@ UNAUTHORIZED_DETAIL = "请先登录后再使用该功能"
 
 # 需要登录的接口清单（用于逐个断言，读起来比不变量测试直观）
 PROTECTED_POST_ENDPOINTS = [
-    "/api/conversation/start-stream",
-    "/api/conversation/continue-stream",
     "/api/conversation/sync-summary-from-conversation",
     "/api/conversation/optimize-document-stream",
-    # 生成任务：三份产物的生成**只剩这一条通道**（四条旧直连路由已随 #61 退役）。
-    # 它的订阅口 `GET /api/jobs/{id}/stream` 由下面的不变量测试按 OpenAPI 覆盖，
-    # 两条一起守住「生成一定要登录」。
+    # 生成任务：三份产物的生成与澄清对话**只剩这一条通道**（旧直连路由已随 #61 / #109 退役）。
     "/api/jobs",
     # 方案接口：新增时**没有**做任何鉴权相关的工作，它们是被中间件默认拦下的。
-    # 这条清单只用于逐个断言，真正兜底的是下面的不变量测试。
     "/api/solutions",
 ]
 
@@ -97,7 +92,7 @@ def test_options_preflight_is_not_blocked(client):
     预检按规范不带凭据，放行它不等于放开安全边界——真实请求仍会被校验。
     """
     response = client.options(
-        "/api/conversation/start-stream",
+        "/api/jobs",
         headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST"},
     )
     assert response.status_code != 401

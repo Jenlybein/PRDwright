@@ -29,7 +29,7 @@ from langchain_core.messages import (
 
 from backend.api.schemas import (
     ClarificationAnswerItem,
-    ConversationContinueRequest,
+    JobCreateRequest,
     MessageItem,
     ToolResultPayload,
 )
@@ -324,18 +324,32 @@ def test_done_carries_tool_call_id_for_answer_pairing() -> None:
 
 
 def test_answer_turn_feeds_tool_message_not_human_message() -> None:
-    """完整往返：第二轮请求里 ToolMessage 紧跟提问调用，且不重复投喂人话。"""
+    """完整往返（无状态）：第二轮请求里 ToolMessage 紧跟提问调用，且不重复投喂人话。"""
     llm = _TurnLLM((_PROSE, _tool_chunks(_ASKS)), ("好，第一版就做离线同步。", None))
     service = ConversationService(llm=llm)
 
-    started = _drain(service.start_conversation_stream(form_data={"product_name": "周报助手"}))
-    conversation_id = str(started[0].data["conversation_id"])
+    opening: list[str] = []
+    started = _drain(
+        service.start_conversation_stream(
+            form_data={"product_name": "周报助手"},
+            on_opening=opening.append,
+        )
+    )
+    done = _done(started)
+    history = [
+        {"role": "system", "content": opening[0]},
+        {
+            "role": "assistant",
+            "content": done.data["reply"],
+            "tool_calls": done.data.get("tool_calls") or [],
+        },
+    ]
     display = "1. 第一版要不要做离线同步？\n   答：A. 第一版就做离线同步"
 
     _drain(
         service.continue_conversation_stream(
             user_message=display,
-            conversation_id=conversation_id,
+            history=history,
             tool_result=_answer_payload(),
         )
     )
@@ -349,47 +363,32 @@ def test_answer_turn_feeds_tool_message_not_human_message() -> None:
     assert not any(isinstance(m, HumanMessage) and m.content == display for m in sent)
 
 
-def test_answer_turn_persists_tool_entry_without_duplicate_user() -> None:
-    """落库形状：tool 条目插在提问调用之后，不再另记一条 user 消息。"""
-    llm = _TurnLLM((_PROSE, _tool_chunks(_ASKS)), ("好。", None))
-    service = ConversationService(llm=llm)
-
-    started = _drain(service.start_conversation_stream(form_data={"product_name": "周报助手"}))
-    conversation_id = str(started[0].data["conversation_id"])
-    display = "1. 答：A. 第一版就做离线同步"
-
-    _drain(
-        service.continue_conversation_stream(
-            user_message=display,
-            conversation_id=conversation_id,
-            tool_result=_answer_payload(),
-        )
-    )
-
-    record = service._conversations[conversation_id]
-    roles = [item["role"] for item in record.messages]
-    # user(开场) → assistant(提问) → tool(作答) → assistant(收答)
-    assert roles == ["user", "assistant", "tool", "assistant"]
-    entry = record.messages[2]
-    assert entry["tool_call_id"] == "call-1"
-    assert entry["tool_result"] == _answer_payload()
-    # 提问调用本体也落了库——作答要靠它配对
-    assert record.messages[1]["tool_calls"][0]["id"] == "call-1"
-    assert not any(item.get("content") == display and item["role"] == "user" for item in record.messages)
-
-
 def test_free_text_answer_still_round_trips() -> None:
-    """自由文本作答：第二轮照样把文本包成工具应答，不能留悬空调用。"""
+    """自由文本作答（无状态）：第二轮照样把文本包成工具应答，不能留悬空调用。"""
     llm = _TurnLLM((_PROSE, _tool_chunks(_ASKS)), ("明白，按在线做。", None))
     service = ConversationService(llm=llm)
 
-    started = _drain(service.start_conversation_stream(form_data={"product_name": "周报助手"}))
-    conversation_id = str(started[0].data["conversation_id"])
+    opening: list[str] = []
+    started = _drain(
+        service.start_conversation_stream(
+            form_data={"product_name": "周报助手"},
+            on_opening=opening.append,
+        )
+    )
+    done = _done(started)
+    history = [
+        {"role": "system", "content": opening[0]},
+        {
+            "role": "assistant",
+            "content": done.data["reply"],
+            "tool_calls": done.data.get("tool_calls") or [],
+        },
+    ]
 
     _drain(
         service.continue_conversation_stream(
             user_message="先做在线吧。",
-            conversation_id=conversation_id,
+            history=history,
         )
     )
 
@@ -436,35 +435,25 @@ def test_message_item_carries_tool_chain_fields() -> None:
     assert plain.tool_result is None
 
 
-def test_continue_request_accepts_tool_result() -> None:
-    """`tool_result` 可带可缺：带上是结构化作答回灌，缺省就是普通续聊。"""
-    payload = ConversationContinueRequest(content="答：A", tool_result=ToolResultPayload(**_answer_payload()))
-    assert payload.tool_result is not None
-    assert payload.tool_result.tool_call_id == "call-1"
-    assert payload.tool_result.answers[0].texts == ["第一版就做离线同步"]
-
-    plain = ConversationContinueRequest(content="继续")
-    assert plain.tool_result is None
-
-
-def test_route_history_mapping_keeps_tool_chain_fields() -> None:
-    """路由的历史映射不能裁掉工具链字段——裁了就只剩悬空的 tool_call。"""
-    from backend.api.conversation import _message_to_history_item
-
-    assistant = _message_to_history_item(MessageItem(role="assistant", content=_PROSE, tool_calls=[_ask_call()]))
-    assert assistant["tool_calls"][0]["id"] == "call-1"
-
-    tool = _message_to_history_item(
-        MessageItem(
-            role="tool",
-            content="1. 答：A",
-            tool_call_id="call-1",
-            tool_result=ToolResultPayload(**_answer_payload()),
-        )
+def test_job_chat_request_accepts_tool_result() -> None:
+    """任务通道的 `tool_result` 可带可缺：带上是结构化作答回灌，缺省就是普通续聊。"""
+    payload = JobCreateRequest(
+        kind="chat",
+        solution_id=1,
+        stage="requirement",
+        chat_mode="continue",
+        content="答：A",
+        tool_result=_answer_payload(),
     )
-    assert tool["tool_call_id"] == "call-1"
-    assert tool["tool_result"] == _answer_payload()
+    assert payload.tool_result is not None
+    assert payload.tool_result["tool_call_id"] == "call-1"
+    assert payload.tool_result["answers"][0]["texts"] == ["第一版就做离线同步"]
 
-    # 普通消息不带空壳键：可选字段只在真有值时出现
-    plain = _message_to_history_item(MessageItem(role="user", content="继续"))
-    assert plain == {"role": "user", "content": "继续"}
+    plain = JobCreateRequest(
+        kind="chat",
+        solution_id=1,
+        stage="requirement",
+        chat_mode="continue",
+        content="继续",
+    )
+    assert plain.tool_result is None

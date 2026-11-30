@@ -220,8 +220,6 @@ _EXPECTED_SCHEMAS_FIELDS = {
     "ChatTurn": {"answers", "asks", "content", "created_at", "id", "interrupted", "role", "stage", "tool_calls"},
     "ChatTurnListResponse": {"turns"},
     "ClarificationAnswerItem": {"ask_id", "labels", "question", "texts"},
-    "ConversationContinueRequest": {"content", "conversation_id", "history", "profile_key", "tool_result"},
-    "ConversationCreateRequest": {"answers", "profile_key", "title"},
     "DocumentCheckpointRequest": {"content", "note"},
     "DocumentItem": {"content", "derived_from", "kind", "last_run_summary", "partial", "pending_items", "review", "review_failed_at", "stale", "updated_at", "version_no"},
     "DocumentListResponse": {"documents"},

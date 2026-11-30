@@ -24,6 +24,7 @@ from conftest import login, register, users
 
 from backend.core.contracts import StreamEvent
 from backend.core.errors import AppError, ErrorCode
+from backend.services import llm_factory
 from conftest import (
     job_cancel_running,
     job_claim,
@@ -98,7 +99,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-    monkeypatch.setattr(document_service, "get_llm", _boom)
     yield
 
 
@@ -500,7 +500,7 @@ def test_offline_zero_token(alice, monkeypatch):
         calls["count"] += 1
         raise AssertionError("触网")
 
-    monkeypatch.setattr(document_service, "get_llm", _boom)
+    monkeypatch.setattr(llm_factory, "get_llm", _boom)
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
     _fake_service(monkeypatch, ScriptedLLM(["正文"]))
 
@@ -933,7 +933,7 @@ def test_failed_job_keeps_previous_document(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# 上一版 PRD")
+    document_store.write_document(uid, solution_id, "prd", "# 上一版 PRD", mode="manual")
 
     # 第一段吐完即断
     _fake_service(monkeypatch, ScriptedLLM(["第一段正文", "第二段"], raise_at=1))
@@ -986,9 +986,9 @@ def test_regenerating_prd_keeps_downstream_documents(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# 旧 PRD")
-    document_store.save_document(uid, solution_id, "api_docs", "# 旧接口文档")
-    document_store.save_document(uid, solution_id, "prompts", "# 旧提示词")
+    document_store.write_document(uid, solution_id, "prd", "# 旧 PRD", mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 旧接口文档", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 旧提示词", mode="manual")
 
     _fake_service(monkeypatch, ScriptedLLM(["章节正文"]))
     _run_job(
@@ -1008,9 +1008,9 @@ def test_regenerating_api_docs_keeps_all_documents(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# PRD")
-    document_store.save_document(uid, solution_id, "api_docs", "# 旧接口文档")
-    document_store.save_document(uid, solution_id, "prompts", "# 旧提示词")
+    document_store.write_document(uid, solution_id, "prd", "# PRD", mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 旧接口文档", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 旧提示词", mode="manual")
 
     _fake_service(monkeypatch, ScriptedLLM(["接口正文"]))
     _run_job(uid, solution_id, "api_docs", {}, resolved_inputs={"prd_content": "# PRD"})
@@ -1024,7 +1024,7 @@ def test_optimize_writes_to_the_document_named_by_doc_kind(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# 原 PRD")
+    document_store.write_document(uid, solution_id, "prd", "# 原 PRD", mode="manual")
     _fake_service(monkeypatch, ScriptedLLM(["优化后的接口文档"]))
 
     _run_job(
@@ -1220,8 +1220,8 @@ def test_regenerating_prd_appends_version_and_keeps_downstream_versions(client, 
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# 旧 PRD")
-    document_store.save_document(uid, solution_id, "prompts", "# 旧提示词")
+    document_store.write_document(uid, solution_id, "prd", "# 旧 PRD", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 旧提示词", mode="manual")
     assert len(_versions(uid, solution_id, "prompts")) == 1
 
     _fake_service(monkeypatch, ScriptedLLM(["章节正文"]))
@@ -1243,8 +1243,8 @@ def test_optimize_rewrites_current_version_without_new_entry(client, monkeypatch
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# 原 PRD")
-    document_store.save_document(uid, solution_id, "prompts", "# 原提示词")
+    document_store.write_document(uid, solution_id, "prd", "# 原 PRD", mode="manual")
+    document_store.write_document(uid, solution_id, "prompts", "# 原提示词", mode="manual")
     before = len(_versions(uid, solution_id, "prd"))
 
     _fake_service(monkeypatch, ScriptedLLM(["优化后的 PRD"]))
@@ -1269,7 +1269,7 @@ def test_clarify_rewrites_current_version_without_new_entry(client, monkeypatch)
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# 原 PRD")
+    document_store.write_document(uid, solution_id, "prd", "# 原 PRD", mode="manual")
     before = len(_versions(uid, solution_id, "prd"))
 
     _fake_service(monkeypatch, ScriptedLLM(["按澄清改写后的 PRD"]))
@@ -1841,7 +1841,9 @@ def test_pipeline_app_error_keeps_its_own_code(alice, monkeypatch):
         raise AppError(ErrorCode.INVALID_REQUEST, "输入超出模型窗口")
         yield  # pragma: no cover - 有 yield 才是 async generator
 
-    monkeypatch.setattr(document_service, "generate_prd_from_summary_stream", _boom)
+    monkeypatch.setattr(
+        document_service.DocumentService, "generate_prd_from_summary_stream", _boom
+    )
 
     job_id, events = _run_job(
         alice, None, "prd", {}, resolved_inputs={"requirements": "做一个演示产品"}
@@ -1965,8 +1967,8 @@ def test_prompts_version_records_both_upstreams(client, monkeypatch):
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
-    document_store.save_document(uid, solution_id, "prd", "# PRD 正文")
-    document_store.save_document(uid, solution_id, "api_docs", "# 接口文档正文")
+    document_store.write_document(uid, solution_id, "prd", "# PRD 正文", mode="manual")
+    document_store.write_document(uid, solution_id, "api_docs", "# 接口文档正文", mode="manual")
     _fake_service(monkeypatch, ScriptedLLM(["提示词正文"]))
 
     _run_job(

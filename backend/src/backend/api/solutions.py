@@ -20,7 +20,6 @@ from backend.api.deps import acting_user
 from backend.core.chat_kinds import CHAT_STAGES, is_valid_stage
 from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
-from backend.repositories.chat_session_repo import ChatSessionRepository
 from backend.repositories.chat_turn_repo import ChatTurnRepository, to_display_turn
 from backend.services import job_service, solution_service
 from backend.services.auth_service import User
@@ -183,11 +182,8 @@ async def clear_turns(
         )
     if not solution_service.solution_exists(user.id, solution_id):
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, _NOT_FOUND_DETAIL)
-    # 两件事必须**同一个事务**：删了轮次却留下会话 id，等于把上下文从中间截断——
-    # 模型会在一个「记得旧文档」的会话上接着聊，而且不报错。
     with session_scope() as session:
         ChatTurnRepository(session).delete_thread(user.id, solution_id, stage)
-        ChatSessionRepository(session).set(user.id, solution_id, stage, "")
     return schemas.SolutionDeleteResponse(ok=True)
 
 

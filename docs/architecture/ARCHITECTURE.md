@@ -88,14 +88,14 @@
 - **待确认清单随版本保存**（`document_versions.pending_items`，见 `services/pending_items.py`）。正文里可能出现的清单有**三种形态**，抽取器逐一兜底：① 规范形态——`<!-- PENDING:BEGIN -->` … `<!-- PENDING:END -->` 里的 JSON 数组，抽出后**从正文剥离**（它是元数据）；② 人读附录——「## 附：待确认问题」+ 编号列表，标题后缀按**组合**匹配（问题 / 事项 / 清单 / 项 / 点 / 条目），剥离后转成清单；③ **规范取舍表**——正文末尾的对照表里标了「待确认 / 待团队确认」的行，**表格是正文、不剥离**，只把行登记成清单项（P3）。抽出的题干会被**确定性清洗**：模型把 `id / topic / context / owner` 拼进 `question`、或把标记块写进代码围栏时，还原成「topic（背景：context）」、`owner` 落到 `decider`、围栏剥掉——用户读到的必须是**一句人话问题**，不是模型的内部记号。
 - **审核结论随版本保存，一版一条**（见 §3.8）：`document_versions` 上的一列，读当前文档时随列表返回；重新审核覆盖同一条，不追加版本。
 - 环形外键：先空指针插 `documents` 行 → 插版本 → 回填指针（`_ensure_document()`）。
-- **正文写入只有一个入口**（票 #81）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、就地改写全部走它，实现只有一份（`save_document` / `commit_generated` / `checkpoint` / `restore` 是薄封装）。正文 + 待确认清单 + 回执（就地改写时）同批写入；新增产出正文的路径接进 `_build_event_stream` 的 `done`。
+- **正文写入只有一个入口**（票 #81 / #109）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、就地改写全部走它，实现只有一份（零生产调用的 `save_document` / `commit_generated` 包装与 `document_repo.{update,replace}_current_version`、`append_version(invalidate=)` 已随 #109 删除）。正文 + 待确认清单 + 回执（就地改写时）同批写入；新增产出正文的路径接进 `_build_event_stream` 的 `done`。
 - **统一版本锁**（票 #81）：所有会覆盖当前正文的写入都带「我以为当前是第几版」。对不上时**拒绝写入**并返回机器判据 `version_conflict`（不是「0 行 / 成功」）：手改路由回 409 + `CONTENT_CHANGED`（「正文已被更新，请刷新后重试」），就地改写的任务以 `CONTENT_CHANGED` 判失败——正文保持新生成那一版，旧内容不覆盖回去。追加版本（整篇生成 / 修复 / 恢复）不覆盖当前正文，因此不持版本期望。
 - 上游正文变化（含手改，按 `content_sha`）只让下游 `stale=true` 亮黄条：不删除、仍可交付、只汇总提示不硬拦。黄条上给「**一键更新**」：先确认（写明旧版本保留在版本历史），确认后用当前上游重新整篇生成**被点的那一份**——不新增任务种类、不连带更新下游（下游自己会亮黄条），换不换仍由用户决定。
 - 交付走 `GET /api/solutions/{id}/export`：ZIP = 三份 md + `README.md`；目录名消毒、上限 50MB、CSV 带 BOM。
 
 ### 3.3 生成任务与 SSE 契约
 
-**生成任务**是一次管线运行，有独立生命周期，与「用户是否正连着看」解耦：`POST /api/jobs` 建任务 + `GET /{id}/stream` 订阅；`detach()` 只退订不取消，同一任务绝不并发订阅两次。**三份产物的生成只有这一条通道**——四条旧直连路由（`/api/conversation/generate-*-stream`）已删除（§2.2），非任务的 SSE 只剩对话与「按指令就地优化」。
+**生成任务**是一次管线运行，有独立生命周期，与「用户是否正连着看」解耦：`POST /api/jobs` 建任务 + `GET /{id}/stream` 订阅；`detach()` 只退订不取消，同一任务绝不并发订阅两次。**三份产物的生成与澄清对话只有任务通道一条路**——四条旧直连生成路由（#61）与两条旧对话流路由（`/api/conversation/start-stream`、`/api/conversation/continue-stream`，#109）均已删除，非任务 SSE 只剩「按指令就地优化」（`/api/conversation/optimize-document-stream`）。
 
 - 任务种类：三份整篇生成（`prd` / `api_docs` / `prompts`）、对已有文档就地改写的三个动作（`optimize` / `clarify` / `auto_clarify`）、**按结论修复**（`review_fix`，追加新版本）、**只产结论的重审**（`review`，不碰正文）、以及对话的一轮（`chat`）。文档类任务的方案必填，**生成与修复的输入一律由服务端从库里取**（见 §3.8、§4.3）；`clarify` 的对话同样归服务端——按 `doc_kind` 定位那条澄清线程从 `chat_turns` 取。请求体只表达「做什么、对哪一份」，**唯一例外是就地改写那三个动作携带的「被改正文」**：`optimize` / `clarify` / `auto_clarify` 改的是用户眼前那一份（可能含还没落库的手改），它属于**目标**而不是上游，归服务端的只有上游与对话线程。解析在**建任务那一刻**完成（缺方案 / 缺材料直接 400，不空跑），结果随任务单走、不进 `request_params`。
 
@@ -124,7 +124,7 @@
 
 ### 3.4 技能包
 
-`skills/` 是管线知识的唯一来源：归属与资源由 `skill.yaml` 自述（`applies_to` / `references[]`），加包 = 加目录、不加中心注册表；唯一入口 `load_skill_artifacts(kind)`，规范整段注入、不检索，改写 / 澄清按白名单 `format_rewrite_reference`。缺件返回 `None` 降级，且降级要在回执上看得见。
+`skills/` 是管线领域知识的唯一来源（三层分工见 ADR 0005 / §5.18）：归属与资源由 `skill.yaml` 自述（`applies_to` / `references[]`），加包 = 加目录、不加中心注册表；唯一入口 `load_skill_artifacts(kind)` 一并加载 `SKILL.md` 总纲（键 `overview`，纳入 `missing_artifacts` 校验）与 `references/*` 纯资料（零 Python `.format()` 占位符），整段拼进部署级前缀 `messages[0]`；改写 / 澄清按白名单 `format_rewrite_reference`。缺件返回 `None` 降级（信封 + Python 共用规则），且降级要在回执上看得见。
 
 部署态把技能包随代码打进镜像、不挂载，`PRDWRIGHT_SKILLS_STRICT=true` 保持开启：技能包缺失时启动直接失败，而不是静默退回内置提示词。理由只有一条：**镜像即完整交付物**，挂载会让「镜像里的代码」与「挂载进来的技能包」版本不一致成为可能，而就绪探针检查的恰好是「技能包可加载」。
 
@@ -419,6 +419,31 @@
 **契约**：50 条高频短增量在 300ms/4KB 窗口内只触发 1 次落盘；`rows == 0` 的状态转换不改变内存运行时的 `status` / `cancelled` / `error_code`；运行中任务收到取消请求后内存 `status` 立即变为 `cancelling`，后续 `SUPERSEDE` 不得覆写其 `superseded` 标记；内存快照与 DB 快照键集合逐字一致。
 
 **取舍**：选「合并四模块为 `job_stream.py`、退避折进 `job_state.py`」而不选保留转发壳：转发壳会让同一套符号有两个导入路径，违反「替代而不是叠层」；测试与调用方一次切完，留给 #112 物理打包时结构极简。
+
+### 5.18 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化（#109）
+
+**目标**：彻底落实 ADR 0005 提示词三层分工、让 `SKILL.md` 真正进入运行时，消除 `document_service.py` 膨胀与 4 处异常漏 flush 缺陷，并把澄清对话收口为单通道无状态服务。
+
+**范围（含本期不做）**：
+- 本期做：三层分工与 `SKILL.md` 运行时注入；`document_service` 减负（拆 `summary_sync.py`、修复闭环迁 `document_review.py`、待确认块过滤流收口 `stream_reply.py`、指纹缓存收口 `llm_factory.get_cached_llm`、删冗余包装与死方法）；删除 `/api/conversation/{start,continue}-stream` 与无状态化 `ConversationService`（停止运行期读写 `chat_sessions`）。
+- 本期不做：不删除数据库 `chat_sessions` 表（留待单向门迁移专票处理）；不改动用户端 `/api/jobs` 对话任务协议。
+
+**设计**：
+1. **三层分工单真源**：
+   - `skill_registry.py` 加载每个技能包时自动附带 `SKILL.md`（键 `overview`），`missing_artifacts` / `audit_skills` 同步校验 `SKILL.md` 存在性；删除未使用的 `review-report.md` 资产与声明。
+   - 三份 `SKILL.md` 改写为给模型看的产品级总纲；`prd-template.md` 与 `writing-rules.md` 删除与机器标记块矛盾的「附：待确认问题」附录；`prompts-guide.md` 去掉 Python `{placeholder}` 与四层花括号，按纯领域资料直接拼装（零 `.format()`）。
+   - `prompts.py` 只留跨产物共用规则与任务信封，缺件降级不镜像技能包长文。
+2. **`document_service` 减负与缺陷修复**：
+   - 拆出 `backend/src/backend/services/summary_sync.py`（独立摘要回填深模块）。
+   - `fix_document_stream` 与修复后重审迁入 `backend/src/backend/services/document_review.py`（`stream_fix_and_rereview`），删除零调用的 `review_whole_document`。
+   - `backend/src/backend/services/stream_reply.py` 提供唯一待确认块过滤流（`filter_pending_events`），正常完成与错误/异常均强制 `flush()`，替换 5 处手写循环（修复 4 处漏 flush）。
+   - `backend/src/backend/services/llm_factory.py` 提供 `get_cached_llm(max_tokens=None)`，消除 3 处重复配置指纹缓存。
+   - 删除 `document_service` 10 个同名模块包装、`generate_prd_stream`、`_load_template`、`_review_llm_injected`，以及 `document_store.{save_document,commit_generated}`、`document_repo.{update,replace}_current_version`、`append_version(invalidate=)`。
+3. **无状态对话与单通道收口**：
+   - 删除 `/api/conversation/start-stream` 与 `/api/conversation/continue-stream` 路由与请求模型，并在 OpenAPI 守卫中锁定；`question_config.json` 统一经 `conversation_service.load_questions_config()` 读取。
+   - `ConversationService` 彻底无状态：每轮直接吃 `chat_turns` 历史，删除 `_conversations` 内存表、`SESSION_NOT_FOUND` 重试与运行期 `ChatSessionRepository` 读写。
+
+**取舍**：选「`DocumentService` 统一经 `get_service()` 访问、删除 10 个同名模块包装」而不选保留包装：包装与类方法签名重复维护，曾直接导致 2026-11-18 线上 502（类方法被删而模块包装仍在）。 ---
 
 ---
 

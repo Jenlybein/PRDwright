@@ -52,6 +52,7 @@ CLARIFY_THREAD_LABELS: dict[str, str] = {
 
 # 技能资源键的人读标题：拼进部署级前缀与改写参考时共用。
 SKILL_KEY_LABELS: dict[str, str] = {
+    "overview": "技能总纲",
     "field_schema": "输入字段契约",
     "prd_template": "PRD 模板骨架",
     "writing_rules": "写作规范",
@@ -312,8 +313,14 @@ def deployment_prefix(
         f"## 当前目标文档种类：{spec.label}（`{spec.doc_kind}`）",
     ]
     if loaded:
-        ordered_keys = list(spec.skill_keys) + sorted(
-            key for key in loaded if key not in spec.skill_keys
+        ordered_keys = (
+            (["overview"] if "overview" in loaded else [])
+            + list(spec.skill_keys)
+            + sorted(
+                key
+                for key in loaded
+                if key != "overview" and key not in spec.skill_keys
+            )
         )
         skill_parts: list[str] = []
         for key in ordered_keys:

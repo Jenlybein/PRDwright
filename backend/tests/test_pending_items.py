@@ -438,20 +438,16 @@ def test_prompts_line_strips_block_from_chunks_and_reply() -> None:
 
 
 def test_prompt_templates_carry_the_pending_spec() -> None:
-    """三条生成线的提示词都必须给出 `{pending_spec}` 占位符，否则模型不会产出块。
-
-    技能包资源优先于内置兜底；两条路都要带上，缺一条就是「某条线永远拿不到清单」。
-    """
+    """三条生成线的任务信封都必须给出 `{pending_spec}` 占位符，且 `prompts-guide.md` 为纯资料。"""
     from backend.services import prompts as prompts_module
     from backend.services.skill_registry import load_skill_artifacts
 
     assert "{pending_spec}" in prompts_module.PROMPTS_GENERATION_PROMPT
     assert "{pending_spec}" in prompts_module.API_DOCS_GENERATION_PROMPT
-    assert "{pending_spec}" in prompts_module.PRD_SKILL_GENERATION_PROMPT
     assert "{pending_spec}" in prompts_module.PRD_GENERATION_PROMPT
 
     guide = (load_skill_artifacts("prompts") or {}).get("prompts_guide", "")
-    assert "{pending_spec}" in guide
+    assert guide and "{pending_spec}" not in guide
 
 
 def test_line_without_block_yields_empty_list() -> None:

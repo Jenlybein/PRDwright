@@ -30,7 +30,7 @@ from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.repositories.generation_job_repo import GenerationJobRepository
-from backend.services import conversation_service, document_service, job_service, job_runtime, solution_service
+from backend.services import conversation_service, document_service, job_service, job_runtime, llm_factory, solution_service
 from backend.services.job_stream import job_bus
 from fakes import ScriptedLLM
 
@@ -77,7 +77,7 @@ def _use_prd_llm(monkeypatch, pieces: list[str]) -> None:
     def _no_real_llm(*args, **kwargs):  # noqa: ANN002, ANN003
         raise AssertionError("测试不应触网调用真实 LLM")
 
-    monkeypatch.setattr(document_service, "get_llm", _no_real_llm)
+    monkeypatch.setattr(llm_factory, "get_llm", _no_real_llm)
 
 
 
