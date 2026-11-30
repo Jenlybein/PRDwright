@@ -371,8 +371,13 @@ def set_admin(username: str, is_admin: bool) -> User:
             raise AuthError("该用户不存在")
 
         user_id = int(row.id or 0)
-        # 只有「本来是管理员 + 要撤销 + 撤完就没了」这才拦；任命与重复任命都不受影响
-        if not is_admin and bool(row.is_admin) and users.count_admins() <= 1:
+        # 只有「本来是启用态管理员 + 要撤销 + 撤完就没可用管理员了」才拦；加行锁防并发互相撤权
+        if (
+            not is_admin
+            and bool(row.is_admin)
+            and bool(row.is_active)
+            and users.count_admins_for_update() <= 1
+        ):
             raise AuthError("这是最后一位管理员，不能撤销——至少保留一位，否则无人能进后台")
 
         users.set_is_admin(user_id, is_admin)

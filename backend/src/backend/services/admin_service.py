@@ -65,31 +65,9 @@ _INVITE_MAX = 32
 # ----------------------------------------------------------------------
 
 
-def record_audit(actor: User, action: str, target: str = "", detail: str = "") -> None:
-    """记一条管理员操作。
+from backend.services.runtime_config_service import record_audit
 
-    `detail` 里**绝不写密码**：审计表是给人翻的，不是保险箱。
-    """
-    try:
-        with session_scope() as session:
-            AuditRepository(session).record(
-                actor_id=actor.id,
-                actor_name=actor.username,
-                action=action,
-                target=target,
-                detail=detail,
-                request_id=current_request_id() or None,
-            )
-    except Exception:  # noqa: BLE001 - 审计失败不能连累业务操作
-        logger.warning(
-            "管理员操作审计写入失败",
-            extra={"event": "admin.audit_failed", "action": action, "target": target},
-            exc_info=True,
-        )
-
-
-# 内部沿用旧名：本文件有 7 处调用都写作 `_audit(...)`，改名会引入无谓的 diff。
-# 新模块（如 `admin_config_service`）请直接用 `record_audit`。
+# 内部沿用旧名：本文件多处调用写作 `_audit(...)`，共享唯一实现消除重复。
 _audit = record_audit
 
 
@@ -133,11 +111,13 @@ def _reject_locking_out_in_session(
     target_is_admin: bool,
     users: UserRepository,
     verb: str,
+    *,
+    target_is_active: bool = True,
 ) -> None:
-    """在当前事务内加行锁守住「至少保留一位管理员」与「不能对自己下手」不变式。"""
+    """在当前事务内加行锁守住「至少保留一位启用态管理员」与「不能对自己下手」不变式。"""
     if target_id == actor.id:
         raise AppError(ErrorCode.FORBIDDEN, f"不能{verb}自己的账号")
-    if target_is_admin and users.count_admins_for_update() <= 1:
+    if target_is_admin and target_is_active and users.count_admins_for_update() <= 1:
         raise AppError(
             ErrorCode.FORBIDDEN,
             f"这是最后一位管理员，不能{verb}——至少保留一位，否则无人能进后台",
@@ -179,12 +159,14 @@ def _merge_user_usage(row: UserUsage, used: dict[str, int]) -> dict[str, Any]:
 
 def list_users() -> list[dict[str, Any]]:
     """用户列表，附带每个账号的任务数、Token 合计与**今日额度使用情况**。"""
+    # 在进入读事务前先算日界，避免热配置冷缓存加载时在事务内嵌套开启第二条连接。
+    day_start = quota_service.day_start_utc()
     with session_scope() as session:
         rows = AdminStatsRepository(session).user_usage()
         if not rows:
             return []
         today = QuotaRepository(session).usage_today_by_users(
-            [row.id for row in rows], quota_service.day_start_utc()
+            [row.id for row in rows], day_start
         )
     return [
         _merge_user_usage(row, today.get(row.id, {"tasks": 0, "tokens": 0}))
@@ -318,7 +300,12 @@ def set_active(actor: User, user_id: int, is_active: bool) -> User:
         target_id = int(target.id or 0)
         if not is_active:
             _reject_locking_out_in_session(
-                actor, target_id, bool(target.is_admin), users, "停用"
+                actor,
+                target_id,
+                bool(target.is_admin),
+                users,
+                "停用",
+                target_is_active=bool(target.is_active),
             )
         users.set_active(target_id, is_active)
         user = User(
@@ -468,7 +455,12 @@ def delete_user(actor: User, user_id: int) -> None:
             raise AppError(ErrorCode.SOLUTION_NOT_FOUND, "该用户不存在")
         target_id = int(target.id or 0)
         _reject_locking_out_in_session(
-            actor, target_id, bool(target.is_admin), users, "删除"
+            actor,
+            target_id,
+            bool(target.is_admin),
+            users,
+            "删除",
+            target_is_active=bool(target.is_active),
         )
         username = target.username
         cancelled_rows = jobs.cancel_for_user(

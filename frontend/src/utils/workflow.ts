@@ -955,16 +955,7 @@ export function navigatesToRunView(kind: DocKind): boolean {
  * 供「刷新后兜底找回任务」把种类还原成阶段（重连时要切回生成态视图）。
  */
 export function generatingStateFor(kind: DocKind): ViewState | null {
-  switch (kind) {
-    case 'prd':
-      return 'generating-prd'
-    case 'api-docs':
-      return 'generating-api-docs'
-    case 'prompts':
-      return 'generating-prompts'
-    default:
-      return null
-  }
+  return JOB_ACTION_SPECS[kind].generatingState
 }
 
 /**

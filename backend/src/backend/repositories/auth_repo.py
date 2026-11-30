@@ -141,11 +141,11 @@ class UserRepository:
         )
 
     def count_admins_for_update(self) -> int:
-        """加行锁统计当前管理员人数（同一事务内防并发撤权/停用/删光最后一位管理员）。"""
+        """加行锁统计当前处于启用态的管理员人数（同一事务内防并发撤权/停用/删光最后一位可用管理员）。"""
         ids = (
             self.session.execute(
                 select(UserModel.id)
-                .where(UserModel.is_admin.is_(True))
+                .where(UserModel.is_admin.is_(True), UserModel.is_active.is_(True))
                 .order_by(UserModel.id)
                 .with_for_update()
             )

@@ -273,4 +273,76 @@ describe('T2 (#111): 运行控制器深模块与 6 处运行态缺陷回归', ()
     await flushPromises()
     expect(fake.solutions.fetchTurns).toHaveBeenCalled()
   })
+
+  it('Code Review 回归: 双击在 jobs.create 尚未返回时被 runs.running 拦截，不会发起两次请求', async () => {
+    const workflow = useWorkflowStore()
+    const solutions = useSolutionsStore()
+    const documents = useDocumentsStore()
+    const pipeline = useDocumentPipeline({ onNotice: vi.fn() })
+
+    workflow.chooseEntry('structured')
+    workflow.summary = SUMMARY
+    await solutions.flushPendingSave()
+    documents.setLocal('prd', '# PRD')
+    workflow.goTo('review-prd')
+
+    let resolveCreate!: (value: { jobId: number; status: 'running' }) => void
+    fake.jobs.create.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+    fake.jobs.readStream.mockResolvedValueOnce({
+      conversationId: '',
+      reply: '# API 文档',
+      asks: [],
+    })
+
+    // 第一次点击：卡在 jobs.create 等待中，此时 runs.begin 尚未执行但 runs.running 必须为 true
+    const first = pipeline.handleGenerateApiDocs()
+    await flushPromises()
+    // 第二次连点：必须被 isRunInFlight 拦截，不得发起第二次 jobs.create
+    await pipeline.handleGenerateApiDocs()
+
+    expect(fake.jobs.create).toHaveBeenCalledTimes(1)
+
+    resolveCreate({ jobId: 61, status: 'running' })
+    await first
+  })
+
+  it('Code Review 回归: jobs.create 等待期间切换方案，sessionEpoch 守卫立即中止并不挂载旧任务', async () => {
+    const workflow = useWorkflowStore()
+    const solutions = useSolutionsStore()
+    const documents = useDocumentsStore()
+    const runs = useRunsStore()
+    const pipeline = useDocumentPipeline({ onNotice: vi.fn() })
+
+    workflow.chooseEntry('structured')
+    workflow.summary = SUMMARY
+    await solutions.flushPendingSave()
+    documents.setLocal('prd', '# PRD')
+    workflow.goTo('review-prd')
+
+    let resolveCreate!: (value: { jobId: number; status: 'running' }) => void
+    fake.jobs.create.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+
+    const pendingRun = pipeline.handleGenerateApiDocs()
+    await flushPromises()
+
+    // 在 jobs.create 返回前切到新方案（solutions.startNew 会递增 sessionEpoch 并 detach）
+    await solutions.startNew()
+
+    // 晚到的 jobs.create 响应不得把旧方案的任务挂到新方案的 activeRun 上，也不得开启 SSE 流
+    resolveCreate({ jobId: 62, status: 'running' })
+    await pendingRun
+
+    expect(runs.activeRun).toBeNull()
+    expect(fake.jobs.readStream).not.toHaveBeenCalled()
+  })
 })

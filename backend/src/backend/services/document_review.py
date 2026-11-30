@@ -244,16 +244,29 @@ def review_messages(
     text = (document or "").strip()
     if not text:
         return None
+    shared_prefix = solution_context is not None and bool(doc_kind)
+    # 走全管线共享前缀时，产出规范与完整上游事实已分别在 `messages[0]` / `messages[1]`，
+    # 尾段仅放简洁引用说明，避免重复塞入数万字符削弱 KV 缓存并提前撞上预算上限。
+    rules_in_tail = (
+        "（产出规范已完整注入上方部署级前缀，请严格对齐核对。）"
+        if shared_prefix
+        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    )
+    upstream_in_tail = (
+        "（需求输入、全部澄清记录与上游全文已完整注入上方方案级上下文，请逐条比对。）"
+        if shared_prefix
+        else (requirements or "（未提供上游材料）")
+    )
     user_body = DOC_REVIEW_PROMPT.format(
-        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
-        requirements=requirements or "（未提供上游材料）",
+        writing_rules=rules_in_tail,
+        requirements=upstream_in_tail,
         section_titles=section_titles.strip() or "（未能识别章节标题，无法定位的问题请写空串）",
         document=text,
         category_rules=render_category_rules(),
         product_rules=render_product_rules(doc_kind),
         pending_section=pending_section,
     )
-    if solution_context is not None and doc_kind:
+    if shared_prefix and solution_context is not None:
         task_prompt = f"{DOC_REVIEW_SYSTEM_PROMPT}\n\n{user_body}"
         return build_shared_prefix_messages(
             doc_kind,
@@ -314,13 +327,19 @@ def rewrite_whole_document_messages(
     skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
     """组装「按审核问题重写全文」的消息。"""
+    shared_prefix = solution_context is not None and bool(doc_kind)
+    rules_in_tail = (
+        "（产出规范已完整注入上方部署级前缀，请严格对齐。）"
+        if shared_prefix
+        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    )
     body = DOC_REWRITE_PROMPT.format(
         issues=review.issues_text(),
         instruction=review.instruction or "按问题清单逐条修正",
-        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        writing_rules=rules_in_tail,
         document=document,
     )
-    if solution_context is not None and doc_kind:
+    if shared_prefix and solution_context is not None:
         return build_shared_prefix_messages(
             doc_kind,
             solution_context,
@@ -341,15 +360,21 @@ def section_rewrite_messages(
     skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
     """组装「只重写某一节」的消息。"""
+    shared_prefix = solution_context is not None and bool(doc_kind)
+    rules_in_tail = (
+        "（产出规范已完整注入上方部署级前缀，请严格对齐。）"
+        if shared_prefix
+        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    )
     body = DOC_SECTION_REWRITE_PROMPT.format(
         issues=review.issues_text(),
         instruction=review.instruction or "按问题清单逐条修正",
         section_heading=section_heading,
         section_text=section_text or "（该节当前没有内容）",
-        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        writing_rules=rules_in_tail,
         pending_spec=render_spec(),
     )
-    if solution_context is not None and doc_kind:
+    if shared_prefix and solution_context is not None:
         return build_shared_prefix_messages(
             doc_kind,
             solution_context,
@@ -371,16 +396,27 @@ def fix_messages(
     skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
     """组装「按审核结论修复全文」的消息（`review_fix` 任务的重写那一步）。"""
+    shared_prefix = solution_context is not None and bool(doc_kind)
+    rules_in_tail = (
+        "（产出规范已完整注入上方部署级前缀，请严格对齐。）"
+        if shared_prefix
+        else (writing_rules or "（未提供产出规范，按通用规范核对）")
+    )
+    upstream_in_tail = (
+        "（需求输入、全部澄清记录与上游全文已完整注入上方方案级上下文，请严格对齐修复。）"
+        if shared_prefix
+        else (upstream or "（未提供上游材料，仅依据当前正文与产出规范修复）")
+    )
     body = DOC_FIX_PROMPT.format(
         issues=review.issues_text(),
         instruction=review.instruction or "按问题清单逐条修正",
-        upstream=upstream or "（未提供上游材料，仅依据当前正文与产出规范修复）",
-        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        upstream=upstream_in_tail,
+        writing_rules=rules_in_tail,
         document=document,
         pending_spec=render_spec(),
         pending_list=render_pending_list(pending_items),
     )
-    if solution_context is not None and doc_kind:
+    if shared_prefix and solution_context is not None:
         return build_shared_prefix_messages(
             doc_kind,
             solution_context,

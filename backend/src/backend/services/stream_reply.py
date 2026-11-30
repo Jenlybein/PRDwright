@@ -757,7 +757,7 @@ async def astream_filtered_text(
             clean = suppressor.feed(delta)
             if clean:
                 yield clean
-    except BaseException:
+    except Exception:
         trailing = suppressor.flush()
         if trailing:
             yield trailing
@@ -819,7 +819,7 @@ async def filter_pending_events(
                 yield event
             else:
                 yield event
-    except BaseException:
+    except Exception:
         trailing = suppressor.flush()
         if trailing:
             yield StreamEvent(type="chunk", content=trailing, data=last_chunk_data)

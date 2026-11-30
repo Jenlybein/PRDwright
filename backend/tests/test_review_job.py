@@ -103,9 +103,10 @@ class FactAwareReviewLLM:
 
     async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
         self.calls += 1
-        user = str(messages[-1].content)
+        # 需求澄清线程位于方案级共享前缀（messages[1]），不再重复塞进尾消息，故合查整批消息
+        full_prompt = "\n".join(str(m.content) for m in messages)
         await asyncio.sleep(0.2)
-        if self._fact is not None and self._fact in user:
+        if self._fact is not None and self._fact in full_prompt:
             yield AIMessageChunk(content='{"verdict": "pass"}')
             return
         yield AIMessageChunk(

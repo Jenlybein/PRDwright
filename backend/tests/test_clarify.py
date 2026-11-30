@@ -222,7 +222,8 @@ def test_clarify_injects_the_target_product_conventions(client, monkeypatch):
         {"document": "# 接口文档\n\n分页：待确认", "history": _HISTORY, "doc_kind": "api_docs"},
     )
 
-    prompt = str(llm.calls[0][-1].content)
+    # 技能包规范位于部署级共享前缀（messages[0]），合并完整调用消息校验
+    prompt = "\n".join(str(m.content) for m in llm.calls[0])
     # 取自 skills/api-docs-generator/references/api-specs.md 的小标题
     assert "统一响应结构与字段命名" in prompt
 

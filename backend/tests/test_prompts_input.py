@@ -34,14 +34,15 @@ async def _drain(events: AsyncIterator) -> list:
 
 
 def _user_message(llm: ScriptedLLM) -> str:
-    """取出**生成那一次**调用收到的用户消息正文。
+    """取出**生成那一次**调用送给模型的完整消息正文（含共享方案级前缀与本次指令）。
 
     取第一次而不是最后一次：接入整篇审核后，`calls` 里会多出一次审核调用
     （审核提示词里没有 `NO_API_DOCS_NOTE`，拿最后一次会误判成「没填说明」）。
-    生成永远是这条流里的第一次调用。
+    生成永远是这条流里的第一次调用；共享前缀去重后上游正文位于 `messages[1]`、
+    显式未提供说明位于 `messages[2]`，故拼接整次调用的全部消息检查。
     """
     assert llm.calls, "生成没有调用模型"
-    return str(llm.calls[0][-1].content)
+    return "\n".join(str(m.content) for m in llm.calls[0])
 
 
 # ---------------------------------------------------------------------------

@@ -35,6 +35,7 @@ SDK 自带重试一律显式关掉
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
 import json
 from typing import Any, AsyncIterator, Protocol
 
@@ -411,15 +412,9 @@ def _build_openai_compatible(
     )
 
 
-def _build_anthropic(
-    spec: ProviderSpec, *, api_key: str, temperature: float, timeout: float | None
-) -> StreamingChatModel:
-    """Anthropic 原生分支。
-
-    超时参数名是 `default_request_timeout`（不是 `request_timeout`）——
-    写错不会报错，只会静默退回 SDK 默认的 600 秒。
-    共享前缀消息在流式发送前自动挂部署级与方案级 `cache_control: ephemeral` 断点（#105）。
-    """
+@lru_cache(maxsize=1)
+def _caching_anthropic_cls() -> type[Any]:
+    """按需构造一次带共享前缀 `cache_control` 断点的 Anthropic 适配器子类（避免每次调用重定义类）。"""
     from langchain_anthropic import ChatAnthropic
 
     from backend.services.document_products import apply_anthropic_cache_control
@@ -438,12 +433,24 @@ def _build_anthropic(
             ):
                 yield chunk
 
+    return _CachingChatAnthropic
+
+
+def _build_anthropic(
+    spec: ProviderSpec, *, api_key: str, temperature: float, timeout: float | None
+) -> StreamingChatModel:
+    """Anthropic 原生分支。
+
+    超时参数名是 `default_request_timeout`（不是 `request_timeout`）——
+    写错不会报错，只会静默退回 SDK 默认的 600 秒。
+    共享前缀消息在流式发送前自动挂部署级与方案级 `cache_control: ephemeral` 断点（#105）。
+    """
     extra: dict[str, Any] = {"max_retries": 0}
     if spec.base_url:
         extra["base_url"] = spec.base_url
     if timeout is not None:
         extra["default_request_timeout"] = timeout
-    return _CachingChatAnthropic(
+    return _caching_anthropic_cls()(
         model=spec.model,
         api_key=api_key,
         temperature=temperature,

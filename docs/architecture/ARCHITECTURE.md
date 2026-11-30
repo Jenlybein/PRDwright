@@ -120,7 +120,7 @@
 - **恢复器**（票 #83 / #84，`backend/src/backend/services/jobs/recovery.py`）：过期租约与取消中任务的收口，入口是**可直接调用的单元** `recover_once(limit) -> RecoveryReport`（不起线程、不起定时器、不 sleep——生产里由调度循环的收口周期驱动，见下条「调度循环」）。扫描只挑候选（`scan_recoverable`）：周期档找「`running` 且租约已过期」与「`cancelling` 且租约已过期 / 没有租约」两种行，启动档找库里所有**非终态**行（`pending` / `running` / `cancelling`）。判权靠**扫描时读到的旧凭证**做条件写（`LeaseFence`：凭证 + 到期时间两列一起进 `WHERE`）：凭证被换掉或刚续过租都改到 0 行——跳过、不报错、不记账，与 #82 挡「晚到结果」是同一条规则。账本行数 = 已结束的执行次数，周期档据此决定去向（`attempts + 1 >= DEFAULT_MAX_ATTEMPTS` 判失败 `failed + LEASE_EXPIRED`，否则回排队：清租约、落回 `pending`）；**`cancelling` 的行一律落 `cancelled`**（用户意图优先于「超时」，AC3），不记成失败。**启动档一律落终态**：有租约的 `running` 按 `LEASE_EXPIRED` 判失败，从没被领过的 `pending` 走 `EXPIRE_PENDING` 判失败（`INTERNAL_ERROR` +「服务重启，任务已中断」；不复用 `FAIL`，避免旧执行者的晚到失败写进已回队列的行），`cancelling` 收成 `cancelled`——因为启动那一刻不可能有执行者、而本票仍没有调度循环，回排队等于永远进行中。每收口一行记一条账本（失败写超时原因、取消写 `cancelled`），与状态更新同事务。去向判定与条件写全部经 `job_state.transition`，恢复器自己不写库。启动回收 `reap_orphans` 已收编为 `recover_once(startup=True)`，重启不再留「进行中」的尸体。
 - **失败延迟退避**（票 #88 / #108 收拢，`generation_jobs.next_run_at`，迁移 `0006`；映射表收进 `backend/src/backend/services/jobs/state.py`）：**回排队不等于立刻能领**。可重试失败回排队时，`next_run_at` 写成「失败时刻 + 按错误类型算出的退避时长」——限流（仓库里 HTTP 429 的稳定码 `INVALID_REQUEST`）退 **30 秒**、上游 5xx（`LLM_UPSTREAM_ERROR`）退 **10 秒**、超时（`LEASE_EXPIRED`）退 **5 秒**、其余兜底 5 秒；这张表是**全仓唯一一处**「哪个错等多久」，按 **code 值**分类（绝不看中文文案 / `detail`）。写入点只有一处：`job_state.transition(REQUEUE, …)` 把退避、清租约、`updated_at`、账本压进**同一条条件 UPDATE**（收尾之外不存在第二条写路径，也就不存在「已回排队但还能被立刻抢走」的窗口）。**到期闸门与排队顺序各只有一处定义**（仓储的 `_due_now` / `_queue_order`）：抢占条件（`claim`）与候选扫描（`claimable`）都多一条 `next_run_at = '' OR next_run_at <= now`（空串 = 立即；字典序即时间序），于是**未到期的任务一行都改不到**；顺序规则固定为——**先过到期闸门，到期之后才按 `updated_at` 排队**（回排队会把 `updated_at` 推到现在 = 排到同优先级队尾，`created_at` 不再参与），两套语义各管一段、不叠加成第三种顺序。时间只有一个入口（`core/clock.py`），`transition(now_text=…)` / `claim(now=…)` / `recover_once(now=…)` 都可注入，用例毫秒级演示 30 / 10 / 5 秒。前端读快照里的 `next_run_at`：等待态**不显示成失败、也不无限转圈**，而是「等待重试，约 xx 秒后」（到点转「即将重试」，倒计时向上取整并 clamp 到 0，不跳负数、不闪烁），且**等待期间取消仍然可用**（`POST /api/jobs/{id}/cancel` 不受到期闸门约束；等待态的任务没有运行时，所以前端取消后自己收尾本地运行态）。**退避只把「到期」这个判据落库并用例化**：谁来领由下一条「调度循环」回答（它扫到期行并派发）。超时那一路（恢复器 `REQUEUE`）是本票能真实产生的；限流 / 上游 5xx 两档要等 #84 的「可重试失败」转换送进来，映射与写入路径在这里已经全部定死。
 
-- **调度循环**（`backend/src/backend/services/jobs/scheduler.py`，接管 #89 的遗留）：`claim_once`（#82 领任务）、`recover_once`（#83 收口过期租约与陷住的取消）、`purge_expired_events`（#86 清过程日志）三个单元在此**有了生产调用者**——此前只有用例在调，于是运行期三件事从未发生过：退避到期的行没人领、`cancelling` 超时无人兜底、过程日志 7 天不清理。循环是 `asyncio` 后台任务，起在 `lifespan` 末尾、**关在关闭阶段第一步**（先 `cancel()` 再 `await`，不留悬挂 task；排空期间不再有新任务被领进来）：领取约 **1 秒**一轮、收口约 **30 秒**一轮、清理约 **1 小时**一轮，三个周期都可配（`job_scheduler_*`）。它**只补漏**：新建任务仍是「登记后立刻抢占派发」，交互延迟不经过任何周期。派发前按库里的行重建任务单（`job_scheduler._resume_ticket`）：**上游输入重新解析**（`resolved_inputs` 按 C-R3 不落库，重试是一次新的执行，取新的「那一刻」）、**配置取当前生效的那一份**（DB 的 `config_snapshot` 是投影，不含量身定做的 `RuntimeConfig` 对象；「每次执行冻结一份快照」仍然成立——冻结的是这一次执行）；不能重建的种类（`chat`：上下文在 `chat_turns` 里、靠不落库的 `input_turn_id` 定位）**如实判失败**，而不是拿空历史跑一轮。重建失败（缺上游材料 / 行已不存在 / 读库出意外）走同一套状态机收口成 `failed`，不留「领到了却没人跑」的尸体。
+- **调度循环**（`backend/src/backend/services/jobs/scheduler.py`，接管 #89 的遗留）：`claim_once`（#82 领任务）、`recover_once`（#83 收口过期租约与陷住的取消）、`purge_expired_events`（#86 清过程日志）三个单元在此**有了生产调用者**——此前只有用例在调，于是运行期三件事从未发生过：退避到期的行没人领、`cancelling` 超时无人兜底、过程日志 7 天不清理。循环是 `asyncio` 后台任务，起在 `lifespan` 末尾、**关在关闭阶段第一步**（先 `cancel()` 再 `await`，不留悬挂 task；排空期间不再有新任务被领进来）：领取约 **1 秒**一轮、收口约 **30 秒**一轮、清理约 **1 小时**一轮，三个周期都可配（`job_scheduler_*`）。它**只补漏**：新建任务仍是「登记后立刻抢占派发」，交互延迟不经过任何周期。派发前按库里的行重建任务单（`services/jobs/ticket.py::rebuild_ticket_for_resume`）：**上游输入重新解析**（`resolved_inputs` 按 C-R3 不落库，重试是一次新的执行，取新的「那一刻」）、**配置取当前生效的那一份**（DB 的 `config_snapshot` 是投影，不含量身定做的 `RuntimeConfig` 对象；「每次执行冻结一份快照」仍然成立——冻结的是这一次执行）；不能重建的种类（`chat`：上下文在 `chat_turns` 里、靠不落库的 `input_turn_id` 定位）**如实判失败**，而不是拿空历史跑一轮。重建失败（缺上游材料 / 行已不存在 / 读库出意外）走同一套状态机收口成 `failed`，不留「领到了却没人跑」的尸体。
 
 ### 3.4 技能包
 
@@ -130,7 +130,7 @@
 
 ### 3.5 鉴权与配额
 
-- 会话：随机 token 存库 + HttpOnly Cookie，`TokenIssuer` 封装以便替换；密码 `hashlib.scrypt` + 独立 salt；不上 JWT。单点登录 `replace_for_user` 在一条事务里先删该用户全部旧会话再插入。邀请码注册（`invite_codes.max_uses` 0 = 不限，首启播种 `INVITE_CODE`）。
+- 会话：随机 token 存库 + HttpOnly Cookie，直接持有 `OpaqueSessionIssuer`（#113 移除单实现的 `TokenIssuer` 协议，见 §5.22）；密码 `hashlib.scrypt` + 独立 salt；不上 JWT。单点登录 `replace_for_user` 在一条事务里先删该用户全部旧会话再插入。邀请码注册（`invite_codes.max_uses` 0 = 不限，首启播种 `INVITE_CODE`）。
 - 门禁 = 中间件默认拦截 + 白名单（`/`、`/health`、`/api/auth/*`、`/api/conversation/questions`，以及 `/healthz` / `/readyz` 两条探针）；中间件必须是纯 ASGI 类；`AUTH_ENABLED` 默认 true。越权 / 不存在一律 404。未登录禁止创建任务：可浏览入口页，点入口即弹登录框。
 - 主密钥只以文件形式存在（不在数据库、不在环境变量），由 `scripts/keygen/generate_keys.py` 生成与轮换；**密钥条目**密文入库、面板只回 `key_present`；轮换先重加密再换主密钥，主密钥保留每一把。
 - **配额**给单个用户设用量上限；额度检查与记账在 `astream_text` 两端。管理端真边界是后端 `require_admin`，前端门禁只是体验；**审计日志**有意不随用户删除而级联清理。
@@ -146,7 +146,7 @@
 - **两个探针**：`GET /healthz` 恒 200、不查库不查配置不发外部请求（判生死）；`GET /readyz` 判「库可写」且「技能包可加载」，任一不满足返回 503 且响应体指出是哪一项（判就绪）。两者都进认证白名单，漏了会表现为「容器永远不健康」。`/health` 语义不变（恒 200、`status` 只有 `ok` / `degraded`、三项体检），它是人看的详情页，不是机器闸门；探针也不查模型供应商配置（依赖外部网络、高频会烧额度会误报）。
 - **排空**：见 §3.3。就绪探针转 503 给「摘流」留时间，新的生成请求返回明确失败而不是排进一个马上要死的队列。
 - **备份**：一条命令产出带日期的 `.dump` 与同名 `.sha256`，落 `deploy/backups/`；`pg_dump -Fc` 走数据库侧一致性快照（不能拷 data 目录：WAL 与共享内存状态会让它静默缺最近写入），自检 `pg_restore --list` 可解析 + 归档表数与源库一致 + 读得到 `alembic_version` + sha256。迁移之前必须先有备份，备份没做成不许起栈；删列与改类型后的回滚方式是恢复备份，不是 `git revert`。恢复演练要求整段见附录 C。
-- 启动脚本以 root 校正日志目录属主后降权 `exec`，代码层只读；起应用前先等数据库就绪（判据是真能执行一条 `SELECT`，不是端口通）；迁移只由 `lifespan` 跑一次（C-V9-4）。主密钥缺失即拒绝启动并打印生成指引，绝不自动生成。`PRDWRIGHT_MASTER_KEY_PATH` 只经 `os.environ` 读，`.env` 文件读不到，必须走 `EnvironmentFile`；`PRDWRIGHT_SKILLS_DIR` 走 `lookup_env`。日志双写 stdout + 日志卷。
+- 启动脚本以 root 校正日志目录属主后降权 `exec`，代码层只读；起应用前先等数据库就绪（判据是真能执行一条 `SELECT`，不是端口通）；迁移只由 `lifespan` 跑一次（C-V9-4）。主密钥缺失即拒绝启动并打印生成指引，绝不自动生成。`PRDWRIGHT_MASTER_KEY_PATH` 只经 `os.environ` 读，`.env` 文件读不到，必须走 `EnvironmentFile`；`PRDWRIGHT_SKILLS_DIR` 由 `Settings.skills_dir` 读取（环境变量与 `.env` 均生效，#113 已移除原 `lookup_env`）。日志双写 stdout + 日志卷。
 - 镜像 tag 用 `git describe`；CI **只构建不推送**，整栈冒烟轮询 `/readyz` 直到响应体 `status == "ready"`（只看 200 会假绿），并断言 api 的 PID 1 以非 root uid 运行。
 
 ### 3.7 唯一部署后端：Postgres
@@ -307,7 +307,7 @@
 
 **目标**：四个**入口模式**的资料以**一张登记表**为唯一真源，**一行一个入口**，**七类资料为列**；原来散在各处的按入口写死改成「查这一行」，加第 5 个入口就是加一行。产品用户看到的四个入口、文案、交互与三份**文档**的产出能力保持原样。结论写在本节，不另立架构决策档案；本轮票序与依赖见 [`roadmap.md`](./roadmap.md) §1。
 
-**范围**：登记表**只收随入口模式变化的事实**，七类资料为列：① 键、组别与卡片文案，② 选中后的落页（含改需求与返回跳哪页），③ 进度条步骤，④ 三个布尔（录入页是否在进度条上 / 是否需需求澄清 / 是否需审核改写），⑤ 完成所需**文档**，⑥ 文案（列表里的模式名、返回与改需求两个按钮的文案），⑦ 录入字段（字段名、默认值、算不算「有内容」、落库映射到哪一列）。**本期不做**：14 个**视图状态** → 进度格的全局映射（`STEP_OF_STATE` / `STEPS`）、任务种类 → 生成中状态的映射、按视图状态的阶段名与四条全局降级、方案标题的固定回落链（`frontend/src/stores/solutions.ts` 的 `computeTitle()`，不随入口分叉）、`useJob.ts` 整份、按视图状态选渲染组件的链条，一律原地不动；**后端**、数据库结构、部署形态、界面文案、**界面交互**与产品能力一律不动；不做构建期代码生成，运行时读这一行；不做「加一个入口只改一行」的自动化证明，由完整性校验与评审兜住。侧栏把模式名显示出来属于界面变更，另开票，本期不做（实况见 [`README.md`](./README.md) §4 第 18 行）。
+**范围**：登记表**只收随入口模式变化的事实**，七类资料为列：① 键、组别与卡片文案，② 选中后的落页（含改需求与返回跳哪页），③ 进度条步骤，④ 三个布尔（录入页是否在进度条上 / 是否需需求澄清 / 是否需审核改写），⑤ 完成所需**文档**，⑥ 文案（列表里的模式名、返回与改需求两个按钮的文案），⑦ 录入字段（字段名、默认值、算不算「有内容」、落库映射到哪一列）。**本期不做**：14 个**视图状态** → 进度格的全局映射（`STEP_OF_STATE` / `STEPS`）、任务种类 → 生成中状态的映射、按视图状态的阶段名与四条全局降级、方案标题的固定回落链（`frontend/src/stores/solutions.ts` 的 `computeTitle()`，不随入口分叉）、原 `useJob.ts` 整份（后已随 #111 合并进 `stores/runs.ts` 并删除）、按视图状态选渲染组件的链条，一律原地不动；**后端**、数据库结构、部署形态、界面文案、**界面交互**与产品能力一律不动；不做构建期代码生成，运行时读这一行；不做「加一个入口只改一行」的自动化证明，由完整性校验与评审兜住。侧栏把模式名显示出来属于界面变更，另开票，本期不做（实况见 [`README.md`](./README.md) §4 第 18 行）。
 
 **设计**：前端纯函数层的「流程阶段机」是唯一答问者，登记表是它的内部实现；对外只答「这个入口在此场景给什么」：落哪页、画哪几步、要不要澄清、要不要审核、完成要哪几份、列表叫什么、返回写什么、录入哪些字段、刷新存哪些。入口页要「有哪些行」时枚举 `ENTRY_REGISTRY` 的键，每行的取值仍逐条走 `entrySpecFor`，不直接读列；工作流状态存储、方案存储、文档流水线 composable、应用外壳与入口选择页都向它问，规则里不出现入口字面量。七类资料按列写全，一行填齐才算一个入口；规则只在此处判一次，不在每个调用点各判一次。
 
@@ -410,15 +410,15 @@
 
 ### 5.17 后端生成任务生命周期与实时事件流双脑收拢（#108）
 
-**目标**：根治生成任务子系统的两处运行态缺陷（每条 `chunk` 提前广播唤醒击穿 300ms/4KB 合并写；内存双脑导致 `rows == 0` 污染运行时且 `REQUEST_CANCEL` 不写 `STATUS_CANCELLING` 造成幽灵 `cancelling`），同时把 4 个事件流碎片模块收成单一深模块 `job_stream.py`，并让 `job_state.py` 承担提交后自动内存结算与管理员强取消。
+**目标**：根治生成任务子系统的两处运行态缺陷（每条 `chunk` 提前广播唤醒击穿 300ms/4KB 合并写；内存双脑导致 `rows == 0` 污染运行时且 `REQUEST_CANCEL` 不写 `STATUS_CANCELLING` 造成幽灵 `cancelling`），同时把 4 个事件流碎片模块收成单一深模块 `services/jobs/stream.py`（#108 合并、#112 迁入 `services/jobs/`），并让 `services/jobs/state.py` 承担提交后自动内存结算与管理员强取消。
 
-**范围**：`backend/src/backend/services/jobs/state.py`（修复 `rows == 0` 不改内存、`REQUEST_CANCEL` 命中运行中写 `STATUS_CANCELLING`；新增 `cancel(..., force=True)` 等语义动作与事务提交后自动结算钩子，消灭 9 处手动 `settle_after_commit`；折叠并删除 `job_backoff.py`）、`backend/src/backend/services/jobs/stream.py`（合并并删除 `job_runtime_events.py` / `job_events.py` / `job_snapshot.py` / `job_bus.py`，统一内存与 DB 快照形状，删零调用 `cursor_of`，`JobBus` 改为仅在事件提交后触发的轻量唤醒原语，订阅侧仅在 250ms 轮询超时才替写者补刷）、`backend/src/backend/services/jobs/finalize.py`（合并两段 65 行重复闸门失败回退，`solution_exists` 移入收尾事务内）、`backend/src/backend/services/admin_service.py`（删 `_force_cancel`，改走 `job_state.cancel(..., force=True)`）。**本期不做**：物理目录迁入 `services/jobs/` 与 `conftest.py` 统一重置（归 #112）。
+**范围**：`backend/src/backend/services/jobs/state.py`（修复 `rows == 0` 不改内存、`REQUEST_CANCEL` 命中运行中写 `STATUS_CANCELLING`；新增 `cancel(..., force=True)` 等语义动作与事务提交后自动结算钩子，消灭 9 处手动 `settle_after_commit`；折叠并删除 `job_backoff.py`）、`backend/src/backend/services/jobs/stream.py`（合并并删除 `job_runtime_events.py` / `job_events.py` / `job_snapshot.py` / `job_bus.py`，统一内存与 DB 快照形状，删零调用 `cursor_of`，`JobBus` 改为仅在事件提交后触发的轻量唤醒原语，订阅侧仅在 250ms 轮询超时才替写者补刷）、`backend/src/backend/services/jobs/finalize.py`（合并两段 65 行重复闸门失败回退，`solution_exists` 移入收尾事务内）、`backend/src/backend/services/admin_service.py`（删 `_force_cancel`，改走 `state.cancel(..., force=True)`）。**本期不做**：物理目录迁入 `services/jobs/` 与 `conftest.py` 统一重置（已在 #112 完成）。
 
-**设计**：`job_state.transition` 在传入外部 `session` 时通过 SQLAlchemy `after_commit` / `after_rollback` 钩子自动在提交后结算内存、回滚时自动丢弃待结算队列，调用方无需再手动配对 `settle_after_commit`。`job_stream` 统一掌管事件应用、合并落盘、提交后唤醒、游标读取与内存/DB 同构快照。
+**设计**：`state.transition` 在传入外部 `session` 时通过 SQLAlchemy `after_commit` / `after_rollback` 钩子自动在提交后结算内存、回滚时自动丢弃待结算队列，调用方无需再手动配对 `settle_after_commit`。`stream` 统一掌管事件应用、合并落盘、提交后唤醒、游标读取与内存/DB 同构快照。
 
 **契约**：50 条高频短增量在 300ms/4KB 窗口内只触发 1 次落盘；`rows == 0` 的状态转换不改变内存运行时的 `status` / `cancelled` / `error_code`；运行中任务收到取消请求后内存 `status` 立即变为 `cancelling`，后续 `SUPERSEDE` 不得覆写其 `superseded` 标记；内存快照与 DB 快照键集合逐字一致。
 
-**取舍**：选「合并四模块为 `job_stream.py`、退避折进 `job_state.py`」而不选保留转发壳：转发壳会让同一套符号有两个导入路径，违反「替代而不是叠层」；测试与调用方一次切完，留给 #112 物理打包时结构极简。
+**取舍**：选「合并四模块为事件流深模块、退避折进状态机模块」而不选保留转发壳：转发壳会让同一套符号有两个导入路径，违反「替代而不是叠层」；测试与调用方一次切完，留给 #112 物理打包进 `backend/src/backend/services/jobs/` 时结构极简。
 
 ### 5.18 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化（#109）
 
