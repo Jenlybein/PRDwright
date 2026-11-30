@@ -153,9 +153,9 @@
 - 版本来源取值（`document_versions.source`）必须**全部**在 `frontend/src/utils/versions.ts` 有中文说法：它直接取 `runtime.kind`（`prd` / `api_docs` / `prompts` / `optimize` / `clarify` / `auto_clarify` / `review_fix`）或写入口（`manual` / `checkpoint` / `restore` / `migrated`），漏一个版本历史里就出现裸标识符。`review` 不追加版本，因此不会出现在版本行上。
 - 「是否追加版本」与「是否删下游」恒等（都由「是不是整篇重生成」决定），`job_service` 收成一个 `append_version` 标志。
 - 环形外键：先空指针插 `documents` 行 → 插版本 → 回填指针（`_ensure_document()`）。
-- 写正文**只有一个入口**（#81）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、就地改写都走它；`save_document` / `commit_generated` / `checkpoint` / `restore` 是薄封装。新增产出正文的路径不要自己写库，接进 `_build_event_stream` 的 `done`（收尾经 `_finalize` → `write_document`）。**所有会覆盖当前正文的写入带版本锁**：对不上返回 `version_conflict`（不是「0 行 / 成功」），HTTP 保存回 409 + `CONTENT_CHANGED`，就地改写让任务判失败——旧内容不许覆盖已更新的正文。正文 + 清单 + 回执（就地改写时）同批写入、失败不覆写。
+- 写正文**只有一个入口**（#81 / #109）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、就地改写都走它；`checkpoint` / `restore` 是薄封装（`save_document` / `commit_generated` 已随 #109 删除）。新增产出正文的路径不要自己写库，接进 `_build_event_stream` 的 `done`（收尾经 `_finalize` → `write_document`）。**所有会覆盖当前正文的写入带版本锁**：对不上返回 `version_conflict`（不是「0 行 / 成功」），HTTP 保存回 409 + `CONTENT_CHANGED`，就地改写让任务判失败——旧内容不许覆盖已更新的正文。正文 + 清单 + 回执（就地改写时）同批写入、失败不覆写。
 - **收尾是一个事务**（#81）：`_finalize` 用一个 `session_scope()` 收进「状态机条件写 + 账本（保存点）+ 正文版本 + 审核结论」，提交后才结算内存与广播；写正文失败整批回滚、任务保持 `running`（留 `job.closeout_rolled_back`，由恢复接手），**不许把异常吞成 warning 后照报 succeeded**。重审结论写不进去仍判失败（第二笔事务只落失败 + 账本）；就地改写撞版本锁以 `CONTENT_CHANGED` 判失败。
-- `save_document`（手改，就地改当前版本、只动正文）与 `commit_generated`（整批写入：`append_version=True` 追加版本 / `False` 就地替换正文 + 清单 + 回执）都只是 `write_document` 的门面；`optimize` / `clarify` / `auto_clarify` / `review_fix` 落地靠请求体 `doc_kind`，取不到 → 不落库也不猜默认值；`review` 只更新当前版本的结论列（`commit_review`，可入收尾事务）。
+- `write_document` 按 `mode` 区分三种写语义：`manual`（手改，就地改当前版本、只动正文）、`append`（整篇生成 / 修复 / 恢复，追加新版本）与 `replace`（就地替换正文 + 清单 + 回执）；`optimize` / `clarify` / `auto_clarify` / `review_fix` 落地靠请求体 `doc_kind`，取不到 → 不落库也不猜默认值；`review` 只更新当前版本的结论列（`commit_review`，可入收尾事务）。
 - 版本路由挂 solution 作用域（`.../{kind}/versions`、`.../versions/{vid}`、`POST .../{kind}/checkpoint`、`POST .../{kind}/restore`）；版本不存在复用 `SOLUTION_NOT_FOUND`(404) 不新增错误码：「方案不可见」404、「还没有任何版本」200 + 空列表。
 - 删除只删历史版本，当前版本回 400 `INVALID_REQUEST`；守卫写在仓储 SQL 的 `WHERE`（`v.id != COALESCE(d.current_version_id, -1)`），不是「先查后删」。
 - 删除只重拉列表、不重拉当前文档；checkpoint / restore 相反（要 `documents.reload()` + 重拉列表）。
@@ -185,7 +185,7 @@
 - `/health` 恒 200（status 只 `ok` / `degraded`），别拿它当存活探针；三项、供应商只校验配置；llm 项对「主密钥解不开」返回 `False` 而非抛错，症状与「后台没填密钥」一模一样 → 排障先查 `PRDWRIGHT_MASTER_KEY_PATH`。
 - 配置项控件类型按 `Settings` 注解推导；Vue 模板 / `help` 里不能用 markdown 的 `**`。
 - 登录链路是同步代码（`time.sleep` 卡死事件循环）→ 延时走 `api/login_flow.py::_sleep`；失败渐进延时 2/4/8 秒，不存在的用户名也计数。
-- 不上 JWT（触发条件是多实例不共享会话存储 / 微服务传身份 / 给第三方发 token）：随机 token 存库 + HttpOnly Cookie，`TokenIssuer` 封装以便替换；密码 `hashlib.scrypt` + 独立 salt；注册开放但需邀请码（`invite_codes.max_uses` 0 = 不限，首启播种 `.env` 的 `INVITE_CODE`）。
+- 不上 JWT（触发条件是多实例不共享会话存储 / 微服务传身份 / 给第三方发 token）：随机 token 存库 + HttpOnly Cookie，直接持有 `OpaqueSessionIssuer`（#113 已移除单实现的 `TokenIssuer` 协议）；密码 `hashlib.scrypt` + 独立 salt；注册开放但需邀请码（`invite_codes.max_uses` 0 = 不限，首启播种 `.env` 的 `INVITE_CODE`）。
 - 单点登录：`replace_for_user` 在一条事务里先删该用户全部旧会话再插入；刻意不按过期时间挑着删；残余风险 = 多设备互相踢下线。
 - 门禁 = 中间件默认拦截 + 白名单（只有 `/`、`/health`、`/api/auth/*`、`/api/conversation/questions`）；不变量测试遍历 OpenAPI 断言非白名单必 401；中间件必须是纯 ASGI 类（`BaseHTTPMiddleware` 会重包响应体、对 SSE 有风险）；`AUTH_ENABLED` 默认 true；接口前缀 `/api/solutions/*`，运维 CLI 是 `backend/scripts/auth_cli.py`。
 - 未登录禁止创建任务：可浏览 `/v2` 入口页，点入口即弹 `AuthDialog` 且不进入流程；登录成功只关弹窗、回入口页让用户重选；未登录时 `viewState` 锁在 `entry`。
@@ -213,7 +213,7 @@
 - 别在 `test_admin_logs.py` 断「全表行数」：每请求都异步写一条 `request.completed`，与 `total==N` 赛跑（单文件绿、全量红）。
 - 测试直连库用 `tests/dbsupport.py::connect`（实现已换成 psycopg 的底层连接，行对象同时支持 `row[0]` 与 `row["列名"]`，SQL 占位符用 `%s`）；建库是「**每 worker 一次模板库 + 每用例 `CREATE DATABASE … TEMPLATE`**」（#77 起全量用例跑在 Postgres 上，模板库走真实 `prepare_schema`），别改回每用例跑 alembic / `create_all`，也别改回「拷库文件」。集成库地址来自 `PRDWRIGHT_TEST_POSTGRES_URL`——**维护库地址、不带库名**（缺省 `postgresql+psycopg://postgres:postgres@127.0.0.1:5433`），库名由用例自己建；连不上时**用例直接失败并给出操作指引**（全量用例不允许 `skip`，静默绿比红更难发现）。
 - **#77 是「每用例独立库」，不是「每用例独立 schema」**（票面写错了，口径以此为准）：Postgres 的 schema 只是**一个库内部的命名空间**——同一个库、同一套连接池、同一个 `alembic_version` 与 `system_config`，用例之间照样互相看得见，隔离不了任何东西。真正落地的是每用例 `CREATE DATABASE … TEMPLATE`（派生库结构相同、零数据、用完删掉）。按票面去找「每用例 schema」会一无所获。
-- **后台调度循环在用例里默认关**（`tests/conftest.py` 置 `JOB_SCHEDULER_ENABLED=false`）：`services/job_scheduler.py` 的三个周期任务会扫全库的排队行 / 过期租约、清理过程日志，一千多条用例各自起三个只会互相抢行、并在用例收尾时还在借连接（`in_use == 0` 的泄漏守卫会响）。要验循环本身，显式把它打开——`tests/test_job_scheduler.py` 的做法是 `monkeypatch.setenv("JOB_SCHEDULER_ENABLED", "true")` + `get_settings.cache_clear()`，再 `with TestClient(app)`，或者直接 new 一个 `JobScheduler` 手动驱动 `run_once()` / `recover_expired()`（不等真实秒数）。生产默认是**开**的。
+- **后台调度循环在用例里默认关**（`tests/conftest.py` 置 `JOB_SCHEDULER_ENABLED=false`）：`backend/src/backend/services/jobs/scheduler.py` 的三个周期任务会扫全库的排队行 / 过期租约、清理过程日志，一千多条用例各自起三个只会互相抢行、并在用例收尾时还在借连接（`in_use == 0` 的泄漏守卫会响）。要验循环本身，显式把它打开——`tests/test_job_scheduler.py` 的做法是 `monkeypatch.setenv("JOB_SCHEDULER_ENABLED", "true")` + `get_settings.cache_clear()`，再 `with TestClient(app)`，或者直接 new 一个 `JobScheduler` 手动驱动 `run_once()` / `recover_expired()`（不等真实秒数）。生产默认是**开**的。
 - `--durations` 输出降序，要看头部（`tail` 看到的是第 30 名）；真实长尾是 `llm_retry_delay` 1.5s × 重试，并行压不掉。
 - 前端：`npm run build` = type-check + build（`vue-tsc` 含测试文件）；`test:unit` 底层是 vitest，CI 必须加 `--run`；全流程离线、不需要任何 LLM Key；改前端后必须跑一次后端用例，改契约 / `ViewState` 时先改测试夹具。
 - 前端测 AppV2 必须有真 router（`createMemoryHistory`）且 `await router.push(path)` 之后再 mount；弹窗 Teleport 到 body 要查 `document.body`；表单提交用 `dispatchEvent(new Event('submit'))`；编排测试不要用「填充示例」准备数据；`clickButton` 默认 `exact = false`（「包含」匹配），入口卡也没传 `true`，靠固定 DOM 顺序的用例消「我有 PRD」前缀歧义；旧文「入口用 exact」与现状不符，别照它写新用例并已列入文末「已失效」；`mountExistingSolution(snapshot, id, documents)` 的第三个参数会覆盖 `fetchDocuments` 的 mock。
@@ -230,7 +230,7 @@
 - 发布顺序「先备份 → 换代码 → 重启（迁移自动跑）」；回滚 = 恢复备份（不是反向迁移）；备份没做成不许重启。
 - 恢复后第一次启动会再跑 `upgrade head`：备份的 revision 比代码新则启动失败 → 演练必须用当前代码。
 - 备份用 `pg_dump -Fc`（`deploy/backup.py`），不能 `cp` 数据目录、也不再是 SQLite 时代的 `VACUUM INTO`（#78 起后端只剩 Postgres）；追加自检 = `pg_restore --list` 校验归档可解析 + 读 `alembic_version` + 记 sha256；主密钥保留每一把。回滚演练入口是 `deploy/drill.py`（`make drill`），预案见 `deploy/ROLLBACK.md`。
-- `PRDWRIGHT_MASTER_KEY_PATH` 走 `os.environ` → `.env` 读不到，必须 `EnvironmentFile`；`PRDWRIGHT_SKILLS_DIR` 走 `lookup_env`（两条路都通）。
+- `PRDWRIGHT_MASTER_KEY_PATH` 走 `os.environ` → `.env` 读不到，必须 `EnvironmentFile`；`PRDWRIGHT_SKILLS_DIR` 由 `Settings.skills_dir` 读取（环境变量与 `.env` 两条路都通，#113 已移除原 `lookup_env`）。
 - 环境硬事实：`requires-python >=3.12`（Ubuntu 22.04 不够，建议 24.04）、Node `^22.18 || >=24.12`、无 requirements.txt（`uv sync --frozen`）。
 - 管理端挂 `/admin/` 要两处一致：`vite base: '/admin/'` + `createWebHistory(import.meta.env.BASE_URL)`（Vue Router 的 `normalizeBase()` 不跟随 Vite 的 base）。
 - Nginx：SSE 三行（`proxy_buffering off` / `read_timeout 1800s` / `gzip off`）+ 服务端 `: ping` 心跳；`assets/*` 长缓存、`index.html` 必须 `no-store`；`/docs` 生产 404（后端不注册 + 白名单移除 + Nginx 兜底）。

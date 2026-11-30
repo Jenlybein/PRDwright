@@ -46,11 +46,6 @@ class DispatchOutcome:
     detail: str = ""
 
 
-def _resume_ticket(lease: job_claimer.Lease) -> RegisteredJobTicket:
-    """复用 `ticket.rebuild_ticket_for_resume` 按库行重建任务单。"""
-    return rebuild_ticket_for_resume(lease)
-
-
 def _fail_lease(lease: job_claimer.Lease, *, error_code: str, error_message: str) -> None:
     """把一条已经领到、但无法派发的任务经状态机收成失败。"""
     job_state.transition(

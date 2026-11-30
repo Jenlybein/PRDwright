@@ -49,8 +49,7 @@ from backend.core.errors import AppError, ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository, to_history_item
 from backend.repositories.solution_repo import SolutionRepository
 from backend.services import document_store
-from backend.services.document_products import CLARIFY_THREAD_ORDER, PRODUCT_SPECS
-from backend.services.document_review import conclusion_to_review
+from backend.services.document_products import CLARIFY_THREAD_ORDER, PRODUCT_SPECS, product_spec
 from backend.services.jobs.product_kind import ensure_product_kind
 from backend.services.prd_skill import format_requirements_text
 
@@ -330,9 +329,12 @@ def _fix_inputs(
     conclusion = reviews.get(kind)
     # 「结论必须是『有问题』」只有一处把关（`conclusion_to_review`）：这里先调一次，
     # 好让门口就 400，而不是等任务跑起来、模型都调完了才发现不该修。
+    # 局部导入以断开 `document_review → stream_reply → jobs → jobs.inputs → document_review` 环。
+    from backend.services.document_review import conclusion_to_review
+
     conclusion_to_review(conclusion, label=label)
 
-    if kind != "prd" and not _picked_prd(contents, solution):
+    if product_spec(kind).upstream_kinds and not _picked_prd(contents, solution):
         raise AppError(
             ErrorCode.INVALID_REQUEST,
             f"{label}修复缺少上游 PRD：库里没有 PRD 当前版本，方案上也没有保存的 PRD 材料。"
@@ -436,11 +438,6 @@ def _all_clarify_threads(owner_id: int, solution_id: int) -> dict[str, list[dict
         if stage in CLARIFY_THREAD_ORDER:
             grouped.setdefault(stage, []).append(to_history_item(turn))
     return {stage: grouped[stage] for stage in CLARIFY_THREAD_ORDER if stage in grouped}
-
-
-def _document_contents(owner_id: int, solution_id: int) -> dict[str, str]:
-    """读方案下三份产物的当前正文（按 kind 索引；没有的产物缺席）。"""
-    return _contents_of(document_store.list_documents(owner_id, solution_id))
 
 
 def _contents_of(rows: list[dict[str, Any]]) -> dict[str, str]:

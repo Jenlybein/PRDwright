@@ -296,7 +296,7 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
    * 明确不做（见计划「不做与风险」）。
    */
   function isRunInFlight(): boolean {
-    return runs.hasRunning
+    return runs.hasRunning || runs.running
   }
 
   /**

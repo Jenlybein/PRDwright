@@ -276,7 +276,7 @@ class Settings(BaseSettings):
         HotConfigMeta(
             group="review",
             label="整篇审核输出上限",
-            help="审核只吐一段 JSON 批注，不需要生成级的上限。太小会导致 JSON 被截断、审核按通过处理。",
+            help="审核只吐一段 JSON 批注，不需要生成级的上限。太小会导致 JSON 被截断、审核失败不写结论（界面标「审核失败」）。",
         ),
     ] = Field(
         default=2048,

@@ -338,6 +338,7 @@ async function reconnectChat(jobId: number, stage: string | null | undefined): P
 }
 
 async function resumeAfterRestore(): Promise<void> {
+  const epoch = solutions.sessionEpoch
   // 1. 快照里记着指针：重连**同一个**任务，身份直接读 `runs.pointer`。
   //    不从 `store.activeJobId` 中转、也不自己另存一份：指针里的 `docKind` 决定
   //    「写哪一份产物」，它随快照持久化，随后由服务端 `snapshot` 校正
@@ -368,6 +369,7 @@ async function resumeAfterRestore(): Promise<void> {
         status: ACTIVE_JOB_STATE_QUERY,
       })
       .catch(() => [])
+    if (solutions.sessionEpoch !== epoch) return
     const match = running[0]
     if (match) {
       runs.restore({
@@ -402,6 +404,7 @@ async function resumeAfterRestore(): Promise<void> {
       solutionId: solutions.currentId,
       status: ACTIVE_JOB_STATE_QUERY,
     })
+    if (solutions.sessionEpoch !== epoch) return
     const match = pickInFlightDocJob(jobs)
     if (!match) return
     // 认不出任务种类就不接：宁可少接一次，也不把这份产物记到别的动作上

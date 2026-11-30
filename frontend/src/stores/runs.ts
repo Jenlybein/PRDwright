@@ -139,6 +139,8 @@ export const useRunsStore = defineStore('runs', () => {
 
   /** 在途订阅数（`start` 与 `reconnect` 可能交叠，用计数防先结束的一路提前归零） */
   const pendingCalls = ref(0)
+  /** 退订代次：`detach()`/`clear()` 递增并归零 `pendingCalls`，避免被退订的迟到流卡住新方案 */
+  let detachGeneration = 0
 
   /** 最近一次任务失败原因；新一轮开始时清空 */
   const lastError = ref('')
@@ -323,7 +325,7 @@ export const useRunsStore = defineStore('runs', () => {
   }
 
   // ---- 状态写入 ----
-  function begin(input: {
+  function _activateRun(input: {
     jobId: number
     solutionId: number | null
     jobKind: DocKind
@@ -331,7 +333,10 @@ export const useRunsStore = defineStore('runs', () => {
     chatStage?: ChatStage | null
   }): ActiveRun {
     activeRun.value = {
-      ...input,
+      jobId: input.jobId,
+      solutionId: input.solutionId,
+      jobKind: input.jobKind,
+      docKind: input.docKind,
       chatStage: input.chatStage ?? null,
       status: 'running',
       startedAt: Date.now(),
@@ -343,21 +348,18 @@ export const useRunsStore = defineStore('runs', () => {
     return activeRun.value
   }
 
+  function begin(input: {
+    jobId: number
+    solutionId: number | null
+    jobKind: DocKind
+    docKind: DocumentKind | null
+    chatStage?: ChatStage | null
+  }): ActiveRun {
+    return _activateRun(input)
+  }
+
   function restore(pointerValue: RunPointer & { solutionId: number | null }): ActiveRun {
-    activeRun.value = {
-      jobId: pointerValue.jobId,
-      solutionId: pointerValue.solutionId,
-      jobKind: pointerValue.jobKind,
-      docKind: pointerValue.docKind,
-      chatStage: pointerValue.chatStage ?? null,
-      status: 'running',
-      startedAt: Date.now(),
-      elapsedMs: 0,
-      summary: null,
-      snapshot: null,
-      cancelRequested: false,
-    }
-    return activeRun.value
+    return _activateRun(pointerValue)
   }
 
   function applySnapshot(jobId: number, snap: JobSnapshot): void {
@@ -471,6 +473,8 @@ export const useRunsStore = defineStore('runs', () => {
     // 懒取 store，避免 Pinia 初始化环依赖
     const solutions = useSolutionsStore()
     const workflow = useWorkflowStore()
+    const epoch = solutions.sessionEpoch
+    const gen = detachGeneration
 
     pendingCalls.value += 1
     lastError.value = ''
@@ -478,12 +482,18 @@ export const useRunsStore = defineStore('runs', () => {
 
     try {
       await solutions.flushPendingSave()
+      if (solutions.sessionEpoch !== epoch) {
+        return { reply: '', ok: false, aborted: true, run: null }
+      }
 
       const created = await backend().jobs.create({
         kind,
         solutionId: solutions.currentId,
         ...input,
       })
+      if (solutions.sessionEpoch !== epoch) {
+        return { reply: '', ok: false, aborted: true, run: null }
+      }
 
       const target = JOB_ACTION_SPECS[kind].generatingState
       if (target) workflow.goTo(target)
@@ -497,6 +507,9 @@ export const useRunsStore = defineStore('runs', () => {
       })
 
       await solutions.flushPendingSave()
+      if (solutions.sessionEpoch !== epoch) {
+        return { reply: '', ok: false, aborted: true, run }
+      }
 
       const controller = new AbortController()
       registerSubscription(created.jobId, controller)
@@ -515,13 +528,16 @@ export const useRunsStore = defineStore('runs', () => {
     } catch (caught) {
       return { ...fail(caught), run }
     } finally {
-      pendingCalls.value -= 1
+      if (gen === detachGeneration) {
+        pendingCalls.value = Math.max(0, pendingCalls.value - 1)
+      }
       if (run) settle(run.jobId)
     }
   }
 
   /** 静默重连既有任务：先收 snapshot 补全正文，再接 live */
   async function reconnect(jobId: number, handlers: StreamHandlers): Promise<JobResult> {
+    const gen = detachGeneration
     pendingCalls.value += 1
     lastError.value = ''
     const run = holds(jobId) ? activeRun.value : null
@@ -545,7 +561,9 @@ export const useRunsStore = defineStore('runs', () => {
     } catch (caught) {
       return { ...fail(caught), run }
     } finally {
-      pendingCalls.value -= 1
+      if (gen === detachGeneration) {
+        pendingCalls.value = Math.max(0, pendingCalls.value - 1)
+      }
       settle(jobId)
     }
   }
@@ -565,6 +583,8 @@ export const useRunsStore = defineStore('runs', () => {
    * **不动后端任务**：切方案 / 开新方案 / 删方案时调用；切回原方案时从完整快照无游标重连。
    */
   function detach(): void {
+    detachGeneration += 1
+    pendingCalls.value = 0
     abortAllSubscriptions()
     stopAllTimers()
     cursors.clear()
@@ -576,6 +596,8 @@ export const useRunsStore = defineStore('runs', () => {
 
   /** 清空身份、压制位、计时器、游标与预览（`workflow.reset()` 用） */
   function clear(): void {
+    detachGeneration += 1
+    pendingCalls.value = 0
     stopAllTimers()
     cursors.clear()
     suppressedFor.value = null

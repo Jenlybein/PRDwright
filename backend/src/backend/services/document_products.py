@@ -95,6 +95,10 @@ class ProductSpec:
     uses_requirement_fields: bool = False
     # 大纲里强制吸纳接口条目行（`F-01` / `GET /...`）的目标章节名
     outline_interface_section: str | None = None
+    # 缺少次级上游（如 prompts 无接口文档）时的大纲来源说明（留空则沿用 outline_source_note）
+    outline_source_note_without_secondary: str = ""
+    # 技能包缺失时，审核/修复提示词里使用的降级说明（留空则走通用提示）
+    missing_rules_fallback: str = ""
 
 
 _PRD_OUTLINE_HINTS: dict[str, tuple[str, ...]] = {
@@ -158,7 +162,7 @@ PRODUCT_SPECS: dict[DocumentKind, ProductSpec] = {
         skill_keys=("field_schema", "prd_template", "writing_rules"),
         rewrite_reference_keys=("writing_rules",),
         outline_structure=(),
-        outline_source_note="需求输入",
+        outline_source_note="需求输入 + 技能包模板章节",
         outline_hints=_PRD_OUTLINE_HINTS,
         product_rules="",
         review_rules_key="writing_rules",
@@ -175,12 +179,13 @@ PRODUCT_SPECS: dict[DocumentKind, ProductSpec] = {
         skill_keys=("api_specs",),
         rewrite_reference_keys=("api_specs",),
         outline_structure=("概述", "错误码约定", "接口列表", "数据模型", "附录"),
-        outline_source_note="PRD",
+        outline_source_note="PRD 的接口清单",
         outline_hints=_API_DOCS_OUTLINE_HINTS,
         product_rules=_API_DOCS_PRODUCT_RULES,
         review_rules_key="api_specs",
         uses_requirement_fields=False,
         outline_interface_section="接口列表",
+        missing_rules_fallback="（团队接口规范未加载，请依据通用 REST 规范与产品 PRD 自行设计）",
     ),
     "prompts": ProductSpec(
         doc_kind="prompts",
@@ -192,7 +197,8 @@ PRODUCT_SPECS: dict[DocumentKind, ProductSpec] = {
         skill_keys=("prompts_guide",),
         rewrite_reference_keys=("prompts_guide",),
         outline_structure=("提示词设计原则", "提示词清单", "变量约定", "调优建议"),
-        outline_source_note="PRD 与接口文档",
+        outline_source_note="PRD 的功能与场景 + 接口文档的接口条目",
+        outline_source_note_without_secondary="PRD 的功能与场景（本次未提供接口文档）",
         outline_hints=_PROMPTS_OUTLINE_HINTS,
         product_rules=_PROMPTS_PRODUCT_RULES,
         review_rules_key="prompts_guide",

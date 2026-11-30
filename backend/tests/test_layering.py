@@ -150,7 +150,7 @@ def test_only_adapters_import_vendor_sdk():
     全仓大改；用量映射这类适配逻辑也会被复制到各处，迟早走形。
     """
     offenders: list[str] = []
-    for path in sorted((_BACKEND_SRC / "services").glob("*.py")):
+    for path in sorted((_BACKEND_SRC / "services").rglob("*.py")):
         if path.name in _VENDOR_SDK_ALLOWED:
             continue
         text = path.read_text(encoding="utf-8")
