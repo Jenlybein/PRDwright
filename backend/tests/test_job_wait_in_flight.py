@@ -28,8 +28,12 @@ import pytest
 from conftest import register, users
 
 from backend.core.contracts import StreamEvent
-from backend.services import job_drain, job_service, job_runtime, job_ticket, job_wait
-from backend.services.job_stream import job_bus
+from backend.services import job_drain
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs import ticket as job_ticket
+from backend.services import jobs as job_wait
+from backend.services.jobs.stream import job_bus
 from dbsupport import connect
 
 
@@ -50,20 +54,6 @@ def alice(client):
     """注册 alice 并返回其 id。"""
     register(client)
     return _alice_id()
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """每个用例前后清空进程内运行时、任务集合、总线与排空标志。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    job_drain.drain_controller.reset()
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    job_drain.drain_controller.reset()
 
 
 def _start_stuck_job(owner_id: int, never: asyncio.Event) -> int:

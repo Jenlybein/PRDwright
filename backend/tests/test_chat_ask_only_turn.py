@@ -18,7 +18,8 @@ from conftest import register, users
 
 from backend.core.engine import session_scope
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import conversation_service, job_runtime
+from backend.services import conversation_service
+from backend.services.jobs import runtime as job_runtime
 from backend.services.clarification_ask import ASK_TOOL_NAME
 from fakes import ScriptedLLM
 from ticket_support import run_ticket
@@ -38,15 +39,6 @@ def _tool_chunks(questions: object) -> list:
 
     args = json.dumps({"questions": questions}, ensure_ascii=False)
     return [ToolCallChunk(name=ASK_TOOL_NAME, args=args, id="call-1", index=0)]
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
 
 
 @pytest.fixture

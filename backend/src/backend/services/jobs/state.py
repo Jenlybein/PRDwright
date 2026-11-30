@@ -124,10 +124,10 @@ from backend.repositories.job_attempt_repo import (
     OUTCOME_FAILED,
     JobAttemptRepository,
 )
-from backend.services.job_runtime import _RUNTIMES
+from backend.services.jobs.runtime import _RUNTIMES
 
 if TYPE_CHECKING:
-    from backend.services.job_runtime import JobRuntime
+    from backend.services.jobs.runtime import JobRuntime
 
 logger = logging.getLogger(__name__)
 

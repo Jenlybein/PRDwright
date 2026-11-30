@@ -66,9 +66,13 @@ def _reset_runtime_state() -> None:
     # Engine 按库路径缓存，每个用例都会换库：必须先把上一份的连接全部关掉。
     # 不关的话 Windows 上会一直握着临时库的文件句柄（pytest 清理 tmp_path 时失败），
     # 而且下一个用例可能借到**旧库**的连接——那正是 G-DB3 要防的那种串味。
-    from backend.services import llm_factory
+    from backend.services import job_drain, jobs, llm_factory
 
     llm_factory.clear_llm_cache()
+    # 统一重置生成任务进程内运行时、保活任务集合、实时事件总线与排空标志（票 #112 / T7）：
+    # 替代此前散落在 24 份测试文件里的重复夹具与 16 处 `_RUNTIMES.clear()`。
+    jobs.reset_for_tests()
+    job_drain.drain_controller.reset()
 
     from backend.core.engine import reset_engine
 
@@ -253,7 +257,7 @@ def job_create(*args, **kwargs):
 
 def job_claim(owner_id, job_id, **kwargs):
     """领一条排队中任务的执行权；领不到直接让用例失败（断言前提）。"""
-    from backend.services import job_claimer
+    from backend.services.jobs import claimer as job_claimer
 
     kwargs.setdefault("lease_owner", "test-claim")
     lease = job_claimer.claim(owner_id, job_id, **kwargs)
@@ -287,22 +291,16 @@ def job_list_by_owner(owner_id, **kwargs):
         return [job.model_dump() for job in repo(session).list_by_owner(owner_id, **kwargs)]
 
 
-def _ensure_running(repo, session, *args, **kwargs) -> None:
-    """夹具收尾前的准备：若这一行还是**排队中**，当场领走再收尾。
-
-    七态（票 #84）之后「建单」= `pending`，而收尾的成功 / 失败只从 `running` 改得到
-    （#79 的条件写）。`job_finish` / `job_fail` 是**造一条已收尾任务**的夹具，
-    它不该逼每个用例先写一遍抢占；这里补上抢占，并把本轮凭证传给收尾（判据仍是
-    「写权在这条协程手里」）。要验抢占本身的用例照旧直接调 `job_claim`。
-    """
+def _claim_if_pending(owner_id: int, job_id: int, kwargs: dict) -> None:
+    """夹具收尾前的准备：若这一行还是排队中，当场经 `claimer.claim` 领走再交状态机收尾。"""
     from backend.core.clock import utc_now
-    from backend.services import job_claimer
+    from backend.services.jobs import claimer as job_claimer
 
-    owner_id = args[0] if args else kwargs.get("owner_id")
-    job_id = args[1] if len(args) > 1 else kwargs.get("job_id")
-    row = repo(session).get(owner_id, job_id)
-    if row is None or row.status != "pending":
-        return
+    session_scope, repo = _job_repo()
+    with session_scope() as session:
+        row = repo(session).get(owner_id, job_id)
+        if row is None or row.status != "pending":
+            return
     now = utc_now()
     lease = job_claimer.claim(owner_id, job_id, lease_owner="test-finish", now=now)
     assert lease is not None, "夹具前提：这一条排队中的任务应当能领到执行权"
@@ -310,20 +308,54 @@ def _ensure_running(repo, session, *args, **kwargs) -> None:
     kwargs.setdefault("now_text", now.isoformat())
 
 
-def job_finish(*args, **kwargs):
-    """收尾成 `succeeded`，返回**改到的行数**（#79：条件写，判据是影响行数）。"""
-    session_scope, repo = _job_repo()
-    with session_scope() as session:
-        _ensure_running(repo, session, *args, **kwargs)
-        return repo(session).finish(*args, **kwargs)
+def job_finish(owner_id, job_id, **kwargs):
+    """收尾成 `succeeded`，走 `services.jobs.state` 生命周期状态机，返回影响行数。"""
+    from backend.services.jobs import state as job_state
+
+    _claim_if_pending(owner_id, job_id, kwargs)
+    payload = job_state.FinishPayload(
+        draft_content=kwargs.get("draft_content", ""),
+        usage=kwargs.get("usage"),
+        pending_items=kwargs.get("pending_items"),
+        prompt_tokens=kwargs.get("prompt_tokens", 0),
+        completion_tokens=kwargs.get("completion_tokens", 0),
+        cached_input_tokens=kwargs.get("cached_input_tokens", 0),
+        duration_ms=kwargs.get("duration_ms", 0),
+        partial=bool(kwargs.get("partial", False)),
+    )
+    return job_state.transition(
+        job_state.JobEvent.SUCCEED,
+        job_state.job_scope(owner_id, job_id),
+        payload=payload,
+        lease_token=kwargs.get("lease_token"),
+        now_text=kwargs.get("now_text", ""),
+    ).rows
 
 
-def job_fail(*args, **kwargs):
-    """收尾成 `failed`，返回**改到的行数**（#79：条件写，判据是影响行数）。"""
-    session_scope, repo = _job_repo()
-    with session_scope() as session:
-        _ensure_running(repo, session, *args, **kwargs)
-        return repo(session).fail(*args, **kwargs)
+def job_fail(owner_id, job_id, *, error_code="", error_message="", **kwargs):
+    """收尾成 `failed`，走 `services.jobs.state` 生命周期状态机，返回影响行数。"""
+    from backend.services.jobs import state as job_state
+
+    _claim_if_pending(owner_id, job_id, kwargs)
+    payload = job_state.FinishPayload(
+        draft_content=kwargs.get("draft_content", ""),
+        usage=kwargs.get("usage"),
+        pending_items=kwargs.get("pending_items"),
+        prompt_tokens=kwargs.get("prompt_tokens", 0),
+        completion_tokens=kwargs.get("completion_tokens", 0),
+        cached_input_tokens=kwargs.get("cached_input_tokens", 0),
+        duration_ms=kwargs.get("duration_ms", 0),
+        partial=bool(kwargs.get("partial", False)),
+    )
+    return job_state.transition(
+        job_state.JobEvent.FAIL,
+        job_state.job_scope(owner_id, job_id),
+        payload=payload,
+        error_code=error_code,
+        error_message=error_message,
+        lease_token=kwargs.get("lease_token"),
+        now_text=kwargs.get("now_text", ""),
+    ).rows
 
 
 def job_persist_progress(*args, **kwargs):
@@ -332,17 +364,17 @@ def job_persist_progress(*args, **kwargs):
         repo(session).persist_progress(*args, **kwargs)
 
 
-def job_cancel_running(*args, **kwargs):
-    """按方案取消（测试薄封装）：**任意非终态一步落已取消**并清租约（P0-4）。
+def job_cancel_running(owner_id, solution_id, **kwargs):
+    """按方案取消（测试薄封装）：经 `services.jobs.state` 一步落已取消并清租约。"""
+    from backend.services.jobs import state as job_state
 
-    这是「删方案」那条路：方案已经不在了，不会有人来确认退出，所以不经过
-    「执行中 → 取消中 → 等确认」两阶段。返回值是改到的条数。
-    """
-    session_scope, repo = _job_repo()
     kwargs.pop("error_code", None)
-    kwargs.setdefault("error_message", "方案已删除，任务已取消")
-    with session_scope() as session:
-        return len(repo(session).request_cancel_solution(*args, **kwargs))
+    error_message = kwargs.pop("error_message", "方案已删除，任务已取消")
+    return job_state.transition(
+        job_state.JobEvent.REQUEST_CANCEL,
+        job_state.solution_scope(owner_id, solution_id),
+        error_message=error_message,
+    ).rows
 
 
 # ---------------------------------------------------------------------------

@@ -22,7 +22,8 @@ from backend.core.engine import session_scope
 from backend.repositories.auth_repo import LoginFailureRepository
 from backend.repositories.document_repo import DocumentRepository
 from backend.repositories.solution_repo import SolutionRepository
-from backend.services import auth_service, document_store, job_service, solution_service
+from backend.services import auth_service, document_store, solution_service
+from backend.services import jobs as job_service
 
 
 def _owner(client) -> int:

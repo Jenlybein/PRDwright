@@ -31,7 +31,9 @@ from conftest import job_get, register, users
 from dbsupport import connect
 
 from backend.core.contracts import StreamEvent
-from backend.services import document_store, job_inputs, job_service, solution_service
+from backend.services import document_store, solution_service
+from backend.services.jobs import inputs as job_inputs
+from backend.services import jobs as job_service
 from ticket_support import run_ticket_events, run_ticket_in_flight
 
 # 一条「上游连续失败、重试耗尽」的错误事件：失败收尾的唯一入口是 `_finalize` 的失败分支。

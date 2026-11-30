@@ -57,7 +57,7 @@ from dataclasses import dataclass
 
 from backend.core.config import get_settings
 from backend.core.logging_setup import shutdown_log_persistence
-from backend.services import job_wait
+from backend.services import jobs
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ class DrainController:
         # 三个问题一次交回生成任务一侧：还有哪些在跑（这份句柄快照）、要不要等、
         # 超时取消哪几支。本模块读到的只是带 job_id 的抽象句柄，不碰运行时对象、
         # 任务对象或状态字段；等待上限（默认 30 秒）与取消原因仍由排空决定。
-        outcome = await job_wait.wait_for_in_flight(
+        outcome = await jobs.wait_for_in_flight(
             self.in_flight(), timeout=limit, reason=DRAIN_CANCEL_MESSAGE
         )
 
@@ -279,14 +279,14 @@ class DrainController:
 
     # -- 内部 -----------------------------------------------------------
 
-    def in_flight(self) -> list[job_wait.InFlightHandle]:
+    def in_flight(self) -> list[jobs.InFlightHandle]:
         """还没跑完的任务（抽象句柄快照）。
 
-        判据与「谁在读登记表」都归生成任务一侧：本模块只调 `job_wait.in_flight()`，
+        判据与「谁在读登记表」都归生成任务一侧：本模块只调 `jobs.in_flight()`，
         拿到的是带 job_id 的句柄，不是运行时对象——`main.py` 用它判断「要不要兜底
         排空」，`begin()` 用它数「开始时在途几支」，两者都不需要内部字段。
         """
-        return job_wait.in_flight()
+        return jobs.in_flight()
 
 
 # 模块级单例：进程内只有一份排空状态（与 `job_bus` / 运行时登记表同一口径）

@@ -76,7 +76,7 @@ from backend.repositories.generation_job_repo import (
     GenerationJobRepository,
 )
 from backend.repositories.job_attempt_repo import JobAttemptRepository
-from backend.services import job_state
+from backend.services.jobs import state as job_state
 
 logger = logging.getLogger(__name__)
 

@@ -36,8 +36,9 @@ DB 只在「运行时未命中」时兜底。
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import logging
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Sequence
 
 from backend.core.contracts import StreamEvent
 from backend.core.engine import session_scope
@@ -59,12 +60,14 @@ from backend.repositories.solution_repo import SolutionRepository
 from backend.services import (
     conversation_service,
     document_service,
-    job_claimer,
-    job_recovery,
-    job_state,
-    job_stream,
 )
-from backend.services.job_stream import job_bus
+from backend.services.jobs import (
+    claimer as job_claimer,
+    recovery as job_recovery,
+    state as job_state,
+    stream as job_stream,
+)
+from backend.services.jobs.stream import job_bus
 from backend.services.llm_meter import use_meter
 from backend.services.skill_registry import describe_kind
 
@@ -72,12 +75,12 @@ from backend.services.skill_registry import describe_kind
 # 内部实现按职责拆到同目录的模块；下面是本模块正文以裸名使用的本地 import，
 # 不再对外再导出。包内互引私有名合法，包外只能经 `job_service` 的公开动作进入。
 # ----------------------------------------------------------------------------
-from backend.services.job_finalize import _finalize
-from backend.services.job_product_kind import _target_product_kind
-from backend.services.job_runtime import _RUNTIMES, _TASKS
+from backend.services.jobs.finalize import _finalize
+from backend.services.jobs.product_kind import target_product_kind
+from backend.services.jobs.runtime import _RUNTIMES, _TASKS
 
 if TYPE_CHECKING:
-    from backend.services.job_runtime import JobRuntime
+    from backend.services.jobs.runtime import JobRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -213,32 +216,66 @@ def delete_solution_and_cancel_jobs(owner_id: int, solution_id: int) -> bool:
     return True
 
 
-def cancel_for_user(owner_id: int, *, message: str = "账号已删除，任务已取消") -> int:
-    """取消某用户名下正在跑的全部任务，返回落库条数（删除账号前必须调用）。"""
-    _persist_in_flight_progress(owner_id)
-    with session_scope() as session:
+def cancel_for_user(
+    owner_id: int,
+    *,
+    message: str = "账号已删除，任务已取消",
+    session: Any | None = None,
+) -> int:
+    """取消某用户名下正在跑的全部任务，返回落库条数（删除账号前必须调用）。
+
+    支持传入外部 `session`（例如管理员删账号单事务）：不新开事务，提交后由状态机
+    `after_commit` 钩子自动结算进程内运行时；回滚不污染内存。
+    """
+    if session is not None:
         cancelled = job_state.transition(
             job_state.JobEvent.REQUEST_CANCEL,
             job_state.owner_scope(owner_id),
             error_message=message,
             session=session,
         )
+        return cancelled.rows
+    _persist_in_flight_progress(owner_id)
+    with session_scope() as own_session:
+        cancelled = job_state.transition(
+            job_state.JobEvent.REQUEST_CANCEL,
+            job_state.owner_scope(owner_id),
+            error_message=message,
+            session=own_session,
+        )
     return cancelled.rows
 
 
-def running_runtimes() -> list[JobRuntime]:
-    """当前在途（`status` 是执行中 / 取消中）的运行时的快照。
+@dataclass(frozen=True, slots=True)
+class InFlightHandle:
+    """在途任务的抽象句柄：包外排空只认 `job_id`，绝不接触 `JobRuntime`。"""
 
-    调用方是同一生成任务包内的 `job_wait`：它把这份快照折算成只带 `job_id` 的抽象句柄
-    交给包外排空，再由自己按句柄回答「等在途任务跑完、超时取消哪几支」。快照之后自然
-    结束的任务会在 `cancel_in_flight` 里按当时的 `status` 被排除。
+    job_id: int
 
-    「取消中」也算在途：那一支的执行者还活着（租约在它手里），排空同样要等它/收它；
-    把它漏掉，重启时就会留下一条名义上「已请求取消」、实际还在烧 token 的协程。
 
-    为什么判据用运行时上的 `status` 而不是 `_TASKS`：任务集合只是保活用的强引用，
-    它不知道「这个任务是不是已经收尾了」；运行时上的 `status` 才是权威。
-    """
+@dataclass(frozen=True, slots=True)
+class WaitOutcome:
+    """一次等待在途任务的汇总结论（`cancelled <= in_flight` 由构造保证）。"""
+
+    in_flight: int
+    cancelled: int
+    hit_deadline: bool
+
+    @property
+    def finished(self) -> int:
+        """窗口内自然结束的任务数。"""
+        return self.in_flight - self.cancelled
+
+
+def reset_for_tests() -> None:
+    """测试夹具专用：一次性重置进程内运行时表、保活任务集合与实时事件总线。"""
+    _RUNTIMES.clear()
+    _TASKS.clear()
+    job_bus.reset_for_tests()
+
+
+def _running_runtimes() -> list[JobRuntime]:
+    """当前在途（`status` 是执行中 / 取消中）的运行时的快照（包内私有）。"""
     return [
         runtime
         for runtime in list(_RUNTIMES.values())
@@ -246,33 +283,49 @@ def running_runtimes() -> list[JobRuntime]:
     ]
 
 
+def in_flight() -> list[InFlightHandle]:
+    """回答排空问题①：还有哪些任务在跑（返回只含 `job_id` 的抽象句柄快照）。"""
+    return [InFlightHandle(runtime.job_id) for runtime in _running_runtimes()]
+
+
+def _runtimes_for(snapshot: Sequence[InFlightHandle]) -> list[JobRuntime]:
+    """按抽象句柄从登记表还原运行时对象（仅在 `services/jobs` 包内使用）。"""
+    wanted = {handle.job_id for handle in snapshot}
+    return [runtime for runtime in _running_runtimes() if runtime.job_id in wanted]
+
+
+async def wait_for_in_flight(
+    snapshot: Sequence[InFlightHandle], *, timeout: float, reason: str
+) -> WaitOutcome:
+    """回答排空问题②③：只等本事件循环上的在途任务，超时者收成 `cancelled` 终态。"""
+    pending = _runtimes_for(snapshot)
+    loop = asyncio.get_running_loop()
+    tasks = {
+        runtime.task
+        for runtime in pending
+        if runtime.task is not None
+        and not runtime.task.done()
+        and runtime.task.get_loop() is loop
+    }
+    if tasks:
+        await asyncio.wait(tasks, timeout=timeout)
+
+    victims = [
+        runtime
+        for runtime in pending
+        if runtime.status in (STATUS_RUNNING, STATUS_CANCELLING)
+    ]
+    cancelled = cancel_in_flight(reason, runtimes=victims)
+    return WaitOutcome(
+        in_flight=len(snapshot),
+        cancelled=cancelled,
+        hit_deadline=bool(victims),
+    )
+
+
 def cancel_in_flight(reason: str, *, runtimes: list[JobRuntime] | None = None) -> int:
-    """把在途任务收成「已取消」终态，返回被取消的条数。
-
-    调用方是同一生成任务包内的 `job_wait`：等满窗口之后，由它把仍卡在模型调用里、
-    自己走不出来的任务收掉，再把汇总数字交回包外排空。本函数是 `job_service` 公开面
-    上的正常动作；`_failure_event` / `_finalize` / `_RUNTIMES` 都是本包私有名，
-    排空只问三个问题，不直接调这里。
-
-    Args:
-        reason: 落进 `error_message` 的终止原因（**不是错误码**）。文案要说清**是谁**动的手
-            （例如「服务正在重启」），否则运维会把排空取消当成生成失败。
-        runtimes: 要取消的运行时。`None` 表示「当前全部在途任务」。排空传的是它等待
-            之前的那份快照，这样「取消数 ≤ 开始时在途数」由构造保证。
-
-    Returns:
-        真正收成取消的条数；快照里已经自然收尾的任务会被跳过、不计数。
-
-    实现上顺序不能换：**先记失败意图、再收尾**。`_finalize` 结尾会广播 `run_summary`，
-    订阅者读到的是一条完整的「已取消」结局。末端那条 `job_bus.close()` 是给订阅者的
-    哨兵：超时者可能正卡在模型调用里，等它自己的 `finally` 放哨兵就是「再等一个 30 秒」。
-
-    **七态之后的取消结局（#84）**：落 `cancelled`，**不发 `error` 事件**——用户/运维
-    主动取消不是一次生成失败，前端按回执里的 `status` 展示「已取消」即可。这里只置
-    「取消意图」（`job_state.request_cancel`），落库与内存终态都交给 `_finalize` 那一次
-    转换——于是「排空收一次、协程醒来又收一次」的第二次会被 `_finalize` 的内存闸挡掉。
-    """
-    targets = running_runtimes() if runtimes is None else list(runtimes)
+    """把在途任务收成「已取消」终态，返回被取消的条数（包内供 `wait_for_in_flight` 使用）。"""
+    targets = _running_runtimes() if runtimes is None else list(runtimes)
     cancelled = 0
     for runtime in targets:
         if runtime.status not in (STATUS_RUNNING, STATUS_CANCELLING):
@@ -318,7 +371,7 @@ def _resolve_skill_refs(kind: str, request: dict[str, Any]) -> list[dict[str, An
     读盘本身出意外（权限、编码）也按「没加载上」处理并留一条日志：它属于
     「该起的自检没拦住」，不让一次具体的生成请求无缘无故失败。
     """
-    product_kind = _target_product_kind(kind, request)
+    product_kind = target_product_kind(kind, request)
     if product_kind is None:
         return []
     try:
@@ -724,7 +777,7 @@ def _request_solution_context(kind: str, request: dict[str, Any]) -> Any:
     """从任务请求里拼出方案级共享前缀上下文（#105 / ADR 0005）。"""
     from backend.services.document_products import build_solution_context
 
-    target = _target_product_kind(kind, request) or "prd"
+    target = target_product_kind(kind, request) or "prd"
     return build_solution_context(
         summary=request.get("summary"),
         requirements=request.get("requirements", "") or "",
@@ -770,26 +823,26 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
         return svc.optimize_document_stream(
             document=request.get("document", "") or "",
             instruction=request.get("instruction", "") or "",
-            doc_kind=_target_product_kind(kind, request) or "",
+            doc_kind=target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
     if kind == "clarify":
         return svc.apply_clarification_stream(
             document=request.get("document", "") or "",
             history=request.get("history") or None,
-            doc_kind=_target_product_kind(kind, request) or "",
+            doc_kind=target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
     if kind == "auto_clarify":
         return svc.auto_clarify_stream(
             document=request.get("document", "") or "",
             pending_items=request.get("pending_items") or [],
-            doc_kind=_target_product_kind(kind, request) or "",
+            doc_kind=target_product_kind(kind, request) or "",
             solution_context=sol_ctx,
         )
     if kind == "review":
         return svc.review_document_stream(
-            doc_kind=_target_product_kind(kind, request) or "",
+            doc_kind=target_product_kind(kind, request) or "",
             document=request.get("document", "") or "",
             prd_content=request.get("prd_content", "") or "",
             api_docs_content=request.get("api_docs_content", "") or "",
@@ -802,7 +855,7 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
         )
     if kind == "review_fix":
         return svc.fix_document_stream(
-            doc_kind=_target_product_kind(kind, request) or "",
+            doc_kind=target_product_kind(kind, request) or "",
             document=request.get("document", "") or "",
             conclusion=request.get("review_conclusion"),
             prd_content=request.get("prd_content", "") or "",

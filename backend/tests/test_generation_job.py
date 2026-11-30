@@ -37,18 +37,12 @@ from conftest import (
     job_persist_progress,
     write_skill_package,
 )
-from backend.services import (
-    document_service,
-    document_store,
-    job_drain,
-    job_service,
-    job_runtime,
-    llm_factory,
-    solution_service,
-)
-from backend.services.job_stream import job_bus
-from backend.services.job_stream import parse_usage
-from backend.services.job_ticket import start_registered_job
+from backend.services import document_service, document_store, job_drain, llm_factory, solution_service
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
+from backend.services.jobs.stream import parse_usage
+from backend.services.jobs.ticket import start_registered_job
 from fakes import ScriptedLLM
 from ticket_support import (
     build_and_register,
@@ -100,24 +94,6 @@ def no_real_llm(monkeypatch):
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
     yield
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """每个用例前后清空进程内运行时与任务集合，避免用例互相污染。
-
-    排空标志一并复位：它是**进程内单例**，上一个用例排空完之后若不复位，
-    下一个用例的就绪探针会继承那个 503——那是「测试顺序污染」，不是被测行为。
-    """
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    job_drain.drain_controller.reset()
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    job_drain.drain_controller.reset()
 
 
 def _alice_id() -> int:
@@ -293,7 +269,7 @@ def test_reconnect_after_unsubscribe_completes_remaining(client, alice, monkeypa
     """中途退订后重连：先收快照（含已产出正文），再续上 live 直到 done。"""
     from langchain_core.messages import AIMessageChunk
 
-    from backend.services import job_stream
+    from backend.services.jobs import stream as job_stream
 
     monkeypatch.setattr(job_stream, "POLL_SECONDS", 0.02)
     # 方案必须真实存在：收尾要确认「方案还在」，否则任务会被判成取消态

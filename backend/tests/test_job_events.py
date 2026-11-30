@@ -36,9 +36,11 @@ from backend.core.clock import utc_now
 from backend.core.contracts import StreamEvent
 from backend.core.engine import session_scope
 from backend.repositories.job_event_repo import JobEventRepository
-from backend.services import job_runtime, job_service, job_stream
-from backend.services.job_stream import job_bus
-from backend.services.job_ticket import start_registered_job
+from backend.services.jobs import runtime as job_runtime
+from backend.services import jobs as job_service
+from backend.services.jobs import stream as job_stream
+from backend.services.jobs.stream import job_bus
+from backend.services.jobs.ticket import start_registered_job
 from ticket_support import build_and_register, run_ticket_events, scripted_stream
 
 # 一段有「阶段 → 增量 → 定稿」的最小生成过程：三类事件都要进表，
@@ -71,18 +73,6 @@ def alice(client):
     return _alice_id()
 
 
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """进程内运行时是单例：用例之间必须清干净（与 `test_generation_job` 同一口径）。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-
-
 @pytest.fixture
 def per_event_flush(monkeypatch):
     """把合并写窗口调到 0：每个事件都当场落一行。
@@ -92,7 +82,7 @@ def per_event_flush(monkeypatch):
     这里只是把它调快——写入口一个都没替换。
     """
     monkeypatch.setattr(
-        "backend.services.job_stream._FLUSH_INTERVAL_SECONDS", 0.0
+        "backend.services.jobs.stream._FLUSH_INTERVAL_SECONDS", 0.0
     )
     return 0.0
 

@@ -50,11 +50,12 @@ from backend.repositories.generation_job_repo import (
     STATUS_SUPERSEDED,
 )
 from backend.repositories.solution_repo import SolutionRepository
-from backend.services import document_store, job_state, job_stream
-from backend.services.job_product_kind import _target_product_kind
+from backend.services import document_store
+from backend.services.jobs import state as job_state, stream as job_stream
+from backend.services.jobs.product_kind import target_product_kind
 
 if TYPE_CHECKING:
-    from backend.services.job_runtime import JobRuntime
+    from backend.services.jobs.runtime import JobRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -558,7 +559,7 @@ def _document_kind(runtime: JobRuntime) -> str | None:
     会让「优化接口文档」的结果覆盖掉 PRD 正文，那是**静默的数据损坏**。宁可这次不落库
     （改动只留在当次会话里），也不要写错位置。
     """
-    return _target_product_kind(runtime.kind, runtime.request)
+    return target_product_kind(runtime.kind, runtime.request)
 
 
 def _build_derived_from(

@@ -52,7 +52,10 @@ from backend.repositories.job_attempt_repo import (
     OUTCOME_FAILED,
     JobAttemptRepository,
 )
-from backend.services import job_claimer, job_recovery, job_service, job_state
+from backend.services.jobs import claimer as job_claimer
+from backend.services.jobs import recovery as job_recovery
+from backend.services import jobs as job_service
+from backend.services.jobs import state as job_state
 
 # 租约时长与 `job_claimer.DEFAULT_LEASE_SECONDS` 一致：用例只借它算「过期时刻」。
 LEASE_SECONDS = job_claimer.DEFAULT_LEASE_SECONDS
@@ -423,7 +426,7 @@ def test_recovery_module_only_writes_state_through_the_state_machine() -> None:
     `JobEvent.REQUEUE` / `EXPIRE` / `FAIL` 三条转换承担。
     """
     path = (
-        Path(__file__).resolve().parents[1] / "src" / "backend" / "services" / "job_recovery.py"
+        Path(__file__).resolve().parents[1] / "src" / "backend" / "services" / "jobs" / "recovery.py"
     )
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     calls = {

@@ -36,7 +36,8 @@ from backend.repositories.job_attempt_repo import (
     OUTCOME_FAILED,
     JobAttemptRepository,
 )
-from backend.services import job_service, job_state
+from backend.services import jobs as job_service
+from backend.services.jobs import state as job_state
 from ticket_support import build_and_register, run_ticket_events, run_ticket_in_flight
 
 

@@ -51,7 +51,7 @@ from backend.repositories.solution_repo import SolutionRepository
 from backend.services import document_store
 from backend.services.document_products import CLARIFY_THREAD_ORDER, PRODUCT_SPECS
 from backend.services.document_review import conclusion_to_review
-from backend.services.job_product_kind import _ensure_product_kind
+from backend.services.jobs.product_kind import ensure_product_kind
 from backend.services.prd_skill import format_requirements_text
 
 logger = logging.getLogger(__name__)
@@ -270,7 +270,7 @@ def _review_inputs(
     上游只是对照材料；缺了它会按「仅依据正文与写作规范核对」降级（提示词里写明），
     而「历史方案也能补审」是明确的用户故事，不该被生成侧那条硬校验挡在门外。
     """
-    kind = _ensure_product_kind(doc_kind, action="重新审核")
+    kind = ensure_product_kind(doc_kind, action="重新审核")
 
     # 一次读齐：正文、结论、清单都住同一批行上，别为清单再扫一遍同一张表
     rows = document_store.list_documents(owner_id, solution_id)
@@ -313,7 +313,7 @@ def _fix_inputs(
     上游缺失不硬拦（PRD 尤其可能没有需求输入），由提示词里那句「未提供」显式降级；
     但接口文档 / 提示词缺 PRD 时仍然 400——没有 PRD 就没有事实来源，重写等于编造。
     """
-    kind = _ensure_product_kind(doc_kind, action="按结论修复")
+    kind = ensure_product_kind(doc_kind, action="按结论修复")
 
     rows = document_store.list_documents(owner_id, solution_id)
     contents = _contents_of(rows)
@@ -377,7 +377,7 @@ def _clarify_history(owner_id: int, solution_id: int, doc_kind: str | None) -> l
     这里按 `doc_kind` 定位线程，投影成 `{role, content}`——与前端当初回传的形状一致。
     """
     stage = _CLARIFY_STAGES[
-        _ensure_product_kind(doc_kind, action="按澄清结果改写")
+        ensure_product_kind(doc_kind, action="按澄清结果改写")
     ]
     turns = _thread_history(owner_id, solution_id, stage)
     history = [{"role": item["role"], "content": item["content"]} for item in turns]

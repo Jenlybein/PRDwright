@@ -26,19 +26,11 @@ from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.core.providers import ProviderSpec
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import (
-    conversation_service,
-    document_service,
-    job_service,
-    job_runtime,
-    llm_factory,
-)
-from backend.services.job_stream import job_bus
-from backend.services.job_ticket import (
-    build_job_ticket,
-    register_job_ticket,
-    start_registered_job,
-)
+from backend.services import conversation_service, document_service, llm_factory
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
+from backend.services.jobs.ticket import build_job_ticket, register_job_ticket, start_registered_job
 from fakes import ScriptedLLM
 from ticket_support import run_ticket, run_ticket_async, run_ticket_to_completion
 
@@ -54,18 +46,6 @@ _FULL_CHAIN_FILES = (
     "test_config_effect.py",
     "test_job_immutable_projection.py",
 )
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """清空进程内运行时、任务集合与总线订阅，避免用例互相污染。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001 - 夹具清理，非行为断言
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
 
 
 @pytest.fixture(autouse=True)

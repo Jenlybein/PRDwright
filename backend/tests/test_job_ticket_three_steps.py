@@ -30,8 +30,10 @@ from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.repositories.generation_job_repo import GenerationJobRepository
-from backend.services import conversation_service, document_service, job_service, job_runtime, llm_factory, solution_service
-from backend.services.job_stream import job_bus
+from backend.services import conversation_service, document_service, llm_factory, solution_service
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
 from fakes import ScriptedLLM
 
 
@@ -52,18 +54,6 @@ def alice(client):
     """注册 alice 并返回其 id（顺带保证 DB 已初始化）。"""
     register(client)
     return _alice_id()
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """清空进程内运行时、任务集合与总线订阅，避免用例互相污染。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
 
 
 def _use_prd_llm(monkeypatch, pieces: list[str]) -> None:
@@ -134,7 +124,7 @@ def _seed_solution(client, title: str = "任务单方案") -> int:
 
 def _ticket_module():
     """新三步公开动作所在的模块（造单 / 登记 / 派发）。"""
-    from backend.services import job_ticket
+    from backend.services.jobs import ticket as job_ticket
 
     return job_ticket
 
@@ -246,7 +236,7 @@ def test_dispatch_only_accepts_second_ticket(alice, monkeypatch):
     with pytest.raises(TypeError):
         _ticket_module().start_registered_job(draft)  # type: ignore[arg-type]
     assert _row_count() == 0
-    assert job_runtime._RUNTIMES == {}  # noqa: SLF001 - 只断言「没有任务被派发」
+    assert job_service.in_flight() == []
 
 
 # ---------------------------------------------------------------------------
@@ -375,7 +365,7 @@ def test_build_accepts_fake_config_environment(alice, monkeypatch):
     """「配置/供应商快照」是造单时传入的环境：假配置不查真库也能定格随单走。"""
     from backend.core import runtime_config as rc
     from backend.core.providers import ProviderSpec
-    from backend.services import job_ticket
+    from backend.services.jobs import ticket as job_ticket
 
     fake_config = rc.RuntimeConfig(
         settings=rc.get_settings(),
@@ -560,7 +550,7 @@ def test_chat_input_turn_unique_constraint_still_holds(client, alice, monkeypatc
 
 def test_registration_failure_leaves_no_half_running_row(client, alice, monkeypatch):
     """落库之后、写输入轮次之前抛错：整笔事务回滚，不留 running 行、不派发。"""
-    from backend.services import job_registration
+    from backend.services.jobs import ticket as job_registration
 
     solution_id = _seed_solution(client)
     draft = _ticket(
@@ -579,7 +569,7 @@ def test_registration_failure_leaves_no_half_running_row(client, alice, monkeypa
         _ticket_module().register_job_ticket(draft)
 
     assert _row_count() == 0  # 没有半截 running 行
-    assert job_runtime._RUNTIMES == {}  # noqa: SLF001 - 没有任务被派发
+    assert job_service.in_flight() == []
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM chat_turns").fetchone()[0] == 0
 
@@ -626,7 +616,7 @@ def test_registration_supersedes_old_job_in_db_and_memory(alice, monkeypatch):
 
 def test_registration_is_one_transaction_for_supersede_and_create(alice, monkeypatch):
     """顶替旧任务与落库在同一事务：中途失败时旧任务不被误标、新任务不留行。"""
-    from backend.services import job_registration
+    from backend.services.jobs import ticket as job_registration
 
     with session_scope() as session:
         old = GenerationJobRepository(session).create(

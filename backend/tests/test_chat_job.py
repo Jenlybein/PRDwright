@@ -26,7 +26,9 @@ from backend.core.engine import session_scope
 from backend.core.errors import AppError
 from backend.core.models import ChatTurn
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import conversation_service, job_service, job_runtime, solution_service
+from backend.services import conversation_service, solution_service
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
 from fakes import ScriptedLLM
 from ticket_support import (
     build_and_register,
@@ -36,16 +38,6 @@ from ticket_support import (
     run_ticket_events,
     run_ticket_in_flight,
 )
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """清空进程内运行时与任务集合，避免用例互相污染。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
 
 
 @pytest.fixture
@@ -266,7 +258,7 @@ def test_cancel_stops_and_keeps_partial_reply(client, alice, monkeypatch):
     """用户按停止：轮次照样写、打上 interrupted，正文是已经流出的那部分。"""
     from langchain_core.messages import AIMessageChunk
 
-    from backend.services import job_stream
+    from backend.services.jobs import stream as job_stream
 
     owner_id, solution_id = alice
     # 合并写生效后，瞬时吐完的假流会被合并进收尾一笔；用门闩模拟「说到第一段时暂停，

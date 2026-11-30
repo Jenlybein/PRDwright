@@ -30,8 +30,9 @@ from langchain_core.messages import AIMessageChunk, BaseMessage
 
 from backend.core.engine import session_scope
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import document_service, job_runtime, llm_factory
-from backend.services.job_stream import job_bus
+from backend.services import document_service, llm_factory
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
 
 # 两类调用靠系统提示词区分：审核人设提示词里的特征词、与撰写人设（重写）的。
 # 口径与 `test_review_job.py` / `test_review_persistence.py` 一致。
@@ -52,16 +53,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """每个用例前后清空进程内运行时、任务集合与总线订阅（走公开的重置口）。"""
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 # ---------------------------------------------------------------------------

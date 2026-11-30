@@ -51,12 +51,12 @@
 | **#32** | 词表三条定义对齐新形态 | `GLOSSARY.md` 的「架构决策」「层（v1 … v9）」「时间线真源」三条 | 三条与新文档形态一致；「方案」词条仍只指产品概念、不加第二层意思；不新增词条、不收实现概念 |
 | **#33** | 收口纪律写进路线图与约定 | `docs/architecture/roadmap.md`、`docs/agents/conventions.md` | 「先文档、后代码」「1200 行阈值作废」「数字先复核再写」「用例基线现取现算」「加列不是单向门」五条写进两份文档；入口模式同步点数量按实测改正 |
 | **#34** | DB 行成为任务单不可变数据的完整投影 | `backend/src/backend/core/models.py`、`backend/migrations/versions/`、`backend/src/backend/repositories/generation_job_repo.py` | 建任务那一刻一次写全请求参数 / 配置快照 / 技能包身份；运行态仍按既有节奏合并写；重启不续跑；迁移手写、结构对拍全绿；全流程离线 |
-| **#35** | 清理零调用内部名 + 守卫就位 | `backend/src/backend/services/job_service.py` 及同包文件、`backend/tests/test_cleanup_dead_code.py` | 全仓零调用的 10 个内部名删除；`assert not hasattr` 反向守卫语义不破；`git grep` 复核无残留调用；全量用例离线跑绿 |
+| **#35** | 清理零调用内部名 + 守卫就位 | `backend/src/backend/services/jobs/__init__.py` 及同包文件、`backend/tests/test_cleanup_dead_code.py` | 全仓零调用的 10 个内部名删除；`assert not hasattr` 反向守卫语义不破；`git grep` 复核无残留调用；全量用例离线跑绿 |
 | **#36** | 扩展——造单 / 登记 / 派发新形状与旧入口并存 | `backend/src/backend/services/` 内部包、`backend/src/backend/api/jobs.py` | 造单是公开动作、不落库不顶替不发事件；登记是一个事务（当场查方案、顶替双标记、落库、写 chat 输入轮次）；两阶段任务单都是不可变对象、派发及之后只认登记后那张；SSE 事件种类与编码、`[DONE]` 一条都不变 |
-| **#37** | 迁移批次一——生产调用方 + 排空职责归位 | `backend/src/backend/api/jobs.py`、`backend/src/backend/services/job_drain.py`、`backend/src/backend/services/job_wait.py`、`backend/src/backend/services/job_registration.py`、`backend/src/backend/services/job_ticket.py` | 等候在途任务交回生成任务一侧；排空只问「还有哪些在跑 / 要不要等 / 超时取消哪几支」，不读运行时内部字段；30 秒窗口、摘流、就绪探针、可直接调用形态都不变；启动回收孤儿任务不变 |
+| **#37** | 迁移批次一——生产调用方 + 排空职责归位 | `backend/src/backend/api/jobs.py`、`backend/src/backend/services/job_drain.py`、`backend/src/backend/services/jobs/runner.py`、`backend/src/backend/services/jobs/ticket.py`、`backend/src/backend/services/jobs/ticket.py` | 等候在途任务交回生成任务一侧；排空只问「还有哪些在跑 / 要不要等 / 超时取消哪几支」，不读运行时内部字段；30 秒窗口、摘流、就绪探针、可直接调用形态都不变；启动回收孤儿任务不变 |
 | **#38** | 迁移批次二——测试全链路用例改走主接缝 | `backend/tests/test_generation_job.py`、`backend/tests/test_chat_job.py` 等全链路用例 | 断言只跨「造单 → 登记 → 派发 → 订阅到结束」主接缝；假环境在造单时传入（生产真值 / 测试假值）；旧的裸运行时用例替换而非叠加；不新增测试专用私有缝 |
 | **#39** | 迁移批次三——登记 / 收尾 / 快照 / 裸运行时用例归位 | `backend/tests/` 中登记、收尾、数据库兜底快照、直接构造运行时四类用例 | 只造单不派发的用例归到登记语义（顶替、目标产物落列）；只派发不登记的用例归到造单 + 派发；直接构造裸运行时的用例全改成跨公开动作断言；方案被删时收尾作终态判定、失败不覆写正文仍成立 |
-| **#40** | 收缩——删旧入口、再导出与内部包边界落定 | `backend/src/backend/services/job_service.py`（包入口）、`backend/src/backend/services/job_service_impl.py` 与同包实现文件 | 包入口 `job_service.__all__` 实测只露 9 个正常动作（#37/#38 迁走 `create_job` / `dispatch` 后），新三步 `job_ticket` 与「等待在途」`job_wait` 各有自己的公开面；再导出整块删空、主文件不再当中转；两个仍被生产使用的名字各归其位、调用方从真正所属处引用；排空留在包外；单 worker + 进程内运行时不变 |
+| **#40** | 收缩——删旧入口、再导出与内部包边界落定 | `backend/src/backend/services/jobs/__init__.py`（包入口）、`backend/src/backend/services/jobs/runner.py` 与同包实现文件 | 包入口 `job_service.__all__` 实测只露 9 个正常动作（#37/#38 迁走 `create_job` / `dispatch` 后），新三步 `job_ticket` 与「等待在途」`job_wait` 各有自己的公开面；再导出整块删空、主文件不再当中转；两个仍被生产使用的名字各归其位、调用方从真正所属处引用；排空留在包外；单 worker + 进程内运行时不变 |
 | **#41** | 文档 / 路线图 / 词表 / 基线与引用终检 | `docs/architecture/ARCHITECTURE.md`、`docs/architecture/roadmap.md`、`docs/agents/conventions.md`、`backend/pyproject.toml`、`backend/scripts/schema_survey.py`、`backend/tests/test_closeout_docs.py` | 代码、架构文档、路线图、词表与决策档案结论一致；用例基线按收集数现取现算（连文本计数 / 参数化展开差额整段重算）；数字逐条 `git grep` 复核；全仓无悬空引用、文档写出的路径逐条可见；路径扫描白名单按类别写明依据；全量离线跑绿；`git add -An .` 预演并经人确认后才提交 |
 | **#44** | 文档先行：登记表结论写进现状架构与路线图 | `docs/architecture/ARCHITECTURE.md` §2.2 / §5.8、`docs/architecture/roadmap.md`、`docs/agents/conventions.md`、`docs/architecture/README.md` §4、`GLOSSARY.md`、`backend/tests/test_closeout_docs.py` | 取舍节写明「一张登记表 / 一行一个入口 / 七类资料为列」与范围（只收随入口变化的事实；14 个视图状态 → 进度格全局映射、后端、界面交互不动）；本文件 §1 / §2 / §5 出现 #44~#49 票序与依赖；约定的人工「约 20 处」清单整段退役并改写实测数字；失真表补齐已复核校正；词表补「未选择」并退役「四处同步」；文档路径逐条可见；不碰前端源码、后端业务与测试夹具 |
 | **#45** | 显式「未选择」：收拢入口模式的默认口径 | `frontend/src/utils/workflow.ts`、`frontend/src/stores/workflow.ts`、`frontend/src/stores/solutions.ts` | 「未选择」唯一出口；入口页四卡、老方案恢复并保存、进度条与阶段名按完整流程展示；现有行为断言全绿（含「历史快照无入口模式仍能恢复并保存」） |
@@ -319,7 +319,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 **范围**：可重试失败**回排队之前先等一段时间**，按错误类型区分，避免连续限流在几十秒内把重试次数耗光。本票只把「到期」这个判据落库并用例化——**调度循环当时仍然不存在**（原计划挂在 #89；#89 实际只做了管理端指标）。→ 后续已接上，见 §13。
 
 - **迁移 `0006`**：`generation_jobs.next_run_at`，`VARCHAR(32) NOT NULL DEFAULT ''`，`down_revision = "0005"`。空串 = **立即到期**（不是「没有值」），于是到期判据只有一种形状。
-- **错误码 → 退避秒数的唯一映射表**：`BACKOFF_SECONDS`（原 `job_backoff.py`，票 #108 已折叠进 `backend/src/backend/services/job_state.py`）——限流（`INVALID_REQUEST`，仓库里 HTTP 429 的稳定码）**30 秒**、上游 5xx（`LLM_UPSTREAM_ERROR`）**10 秒**、超时（`LEASE_EXPIRED`）**5 秒**、其余兜底 5 秒。按 **code 值**分类，不看中文文案 / `detail`；调用方一个数字都不写。
+- **错误码 → 退避秒数的唯一映射表**：`BACKOFF_SECONDS`（原 `job_backoff.py`，票 #108 已折叠进 `backend/src/backend/services/jobs/state.py`）——限流（`INVALID_REQUEST`，仓库里 HTTP 429 的稳定码）**30 秒**、上游 5xx（`LLM_UPSTREAM_ERROR`）**10 秒**、超时（`LEASE_EXPIRED`）**5 秒**、其余兜底 5 秒。按 **code 值**分类，不看中文文案 / `detail`；调用方一个数字都不写。
 - **写入点只有一处**：`job_state.transition(REQUEUE, …)` 把「退避 + 清租约 + `updated_at` + 账本」压进同一条条件 UPDATE、同一个事务（不存在「已回排队但还能被立刻领走」的窗口，也不存在收尾之外的第二条写路径）。
 - **到期闸门与排队顺序各只有一处定义**（`repositories/generation_job_repo.py` 的 `_due_now` / `_queue_order`）：
 
@@ -365,7 +365,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 - **七个值**：`pending` 排队中 / `running` 执行中 / `cancelling` 取消中 / `succeeded` 已定稿 /
   `failed` 失败 / `superseded` 被取代 / `cancelled` 已取消。对外 `status` 只给这七值；
   `completed`、`CANCELLED`、`SUPERSEDED` 一起退役（`error_code` 只解释失败原因）。
-- **转换表只有一份**（`backend/src/backend/services/job_state.py` 模块 docstring）：
+- **转换表只有一份**（`backend/src/backend/services/jobs/state.py` 模块 docstring）：
   `CLAIM`（pending→running）/ `SUCCEED`（running→succeeded）/ `FAIL`（running→failed）/
   `REQUEST_CANCEL`（pending→cancelled、running→cancelling，执行中那支**不清租约**）/
   `CONFIRM_CANCEL`（running/cancelling→cancelled，清租约并补一次载荷）/
@@ -831,7 +831,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 已实现 |
 | **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 已实现 |
 | **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 已实现 |
-| **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 待开始 |
+| **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 已实现 |
 | **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 待开始 |
 
 ### 16.2 本票 #105（T1）范围与验收
@@ -861,7 +861,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 
 ### 16.4 本票 #108（T3）范围与验收
 
-1. **修合并写击穿与轻量唤醒**：合并 `job_runtime_events` / `job_events` / `job_snapshot` / `job_bus` 为 `backend/src/backend/services/job_stream.py`；唤醒信号仅在 `job_events` 事务提交后发出，订阅侧仅在 250ms 轮询超时才替写者补刷；统一内存与 DB 快照键集合，删零调用 `cursor_of`。
+1. **修合并写击穿与轻量唤醒**：合并 `job_runtime_events` / `job_events` / `job_snapshot` / `job_bus` 为 `backend/src/backend/services/jobs/stream.py`；唤醒信号仅在 `job_events` 事务提交后发出，订阅侧仅在 250ms 轮询超时才替写者补刷；统一内存与 DB 快照键集合，删零调用 `cursor_of`。
 2. **修内存双脑与幽灵 `cancelling`**：`REQUEST_CANCEL` 命中运行中任务时同步把 `runtime.status` 置为 `cancelling`（保护其不被后续 `SUPERSEDE` 污染）；`rows == 0` 绝不修改内存运行时。
 3. **深化生命周期与自动结算**：`job_state.py` 折叠 `job_backoff.py`、新增 `cancel(..., force=True)` 替代 `admin_service._force_cancel`，并在外部事务提交后通过会话钩子自动结算内存（消灭 9 处手动 `settle_after_commit`）；`job_finalize.py` 合并两段重复闸门回退，并将 `solution_exists` 移入收尾事务内。
 4. **复测与收口**：
@@ -897,5 +897,15 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 新增行为与契约守卫：`frontend/src/__tests__/run-controller-and-six-bugs.spec.ts`（6 条，覆盖切方案 A→B→A `detach()` 清游标不断头、取消/被取代重审不调用 `setReviewFailed`、5 处入口重入拦截不抢先 `goTo`、`applyClarification` 必清残留预览、接口文档与提示词初始阶段统一 `outlining` 与离屏失败提示 + 整篇生成后 `refreshTurns()`、删 2 个碎片文件与 3 个死符号）。
    - 同步迁移 7 份既有测试至单一运行控制器（`run-subscriptions.spec.ts` / `useJob.spec.ts` / `runs-store.spec.ts` / `solution-switch-isolation.spec.ts` / `orphan-solution.spec.ts` / `useClarificationChat.spec.ts` / `dead-code.spec.ts`）。
    - 用户端全量离线回归：`cd frontend && npm run build && npm run test:unit -- --run` → **47 文件 / 786 passed / 0 failed**（基线 46 文件 / 780 条 + 6 新增），`vue-tsc --build` + `vite build` 通过；`backend/tests/test_closeout_docs.py` 全绿。
+
+### 16.8 本票 #112（T7）范围与验收
+
+1. **物理打包与公开面收口**：16 个顶层 `job_*.py` 物理迁入 `backend/src/backend/services/jobs/`（`job_drain.py` 留在包外消费抽象句柄）；`jobs.__all__` 只暴露公开动作与句柄，不再暴露 `JobRuntime` / `running_runtimes`；全仓包外生产源码零内部子模块导入。
+2. **单一提交接缝与去环**：`api/jobs.py` 收口为单一 `jobs.submit_job`（消除提交后多余 `get_job()` 查库与私有 `_ensure_product_kind` 引用）；合并原 4 份互环碎片为 `services/jobs/ticket.py` 消除 3 向循环依赖与函数体懒导入，`scheduler.py` 复用 `rebuild_ticket_for_resume`，`job_wait` 并入 `runner.py`，`ensure_product_kind` 扶正公开，保留 `build_job_ticket` 流/配置真接缝。
+3. **测试隔离统一与守卫升级**：`conftest.py` 统一 autouse `jobs.reset_for_tests()` 与 `drain_controller.reset()`，清理 24 份测试重复夹具（含全部 16 处 `SLF001`），测试辅助 `job_finish` / `job_fail` / `job_cancel_running` 改走 `services/jobs/state.py` 生命周期状态机；升级 `test_no_internal_positioning.py` 与 `test_cleanup_dead_code.py` 守卫。
+4. **复测与收口**：
+   - 新增行为与包边界守卫：`backend/tests/test_jobs_package_seam.py`（6 条，覆盖物理成包与 16 个旧文件删除、`jobs.__all__` 不泄 `JobRuntime`/`running_runtimes`/私有名、包外生产源码零内部子模块导入、`POST /api/jobs` 经单一 `jobs.submit_job` 且零多余 `get_job()`、`ticket.py` 零循环懒导入且与 `scheduler.py` 共享 `rebuild_ticket_for_resume`、全仓测试零 `_RUNTIMES.clear()`/`_TASKS.clear()` 样板）。
+   - 后端离线回归：`cd backend && uv run pytest -q`（首跑 1533 passed + 修正 5 处字符串/文档路径后复测 69/69 passed，收集基线 **1545** 条 = 原 1538 + 6 新增 + 1 死符号守卫参数项；PR CI 全量跑 1545/1545）。
+   - 文档同步：`docs/architecture/ARCHITECTURE.md`（§5.21 与 `services/jobs/` 路径）、`docs/architecture/roadmap.md`（§16.1、§16.8）、`docs/architecture/state-flow-design.md`；`backend/tests/test_closeout_docs.py` 全绿。
 
 

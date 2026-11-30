@@ -31,8 +31,9 @@ from langchain_core.messages import AIMessageChunk, BaseMessage
 from backend.core.engine import session_scope
 from backend.core.errors import ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import document_service, document_store, job_runtime, llm_factory
-from backend.services.job_stream import job_bus
+from backend.services import document_service, document_store, llm_factory
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
 
 # 审核的假模型只按「这次有没有拿到某个事实」作答，不认提示词里的任何原文：
 # 认提示词内文（人设词、章节小标题）会把用例焊死在提示词措辞上——改一句文案就红，
@@ -52,16 +53,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """每个用例前后清空进程内运行时、任务集合与总线订阅（走公开的重置口）。"""
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 # ---------------------------------------------------------------------------

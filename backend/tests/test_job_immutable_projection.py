@@ -30,7 +30,8 @@ from dbsupport import connect
 from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.repositories.generation_job_repo import GenerationJobRepository
-from backend.services import job_service, job_runtime
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +172,7 @@ def test_db_projection_and_run_summary_share_one_frozen_provider(alice, monkeypa
     出口一致：DB 行的不可变投影，以及订阅者收到的回执；收尾也不覆写四列。
     """
     from backend.services import document_service, llm_factory
-    from backend.services.job_stream import job_bus
+    from backend.services.jobs.stream import job_bus
     from fakes import ScriptedLLM
     from ticket_support import run_ticket
 
@@ -187,8 +188,6 @@ def test_db_projection_and_run_summary_share_one_frozen_provider(alice, monkeypa
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _no_real_llm)
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001 - 清掉别的用例留下的运行时
-    job_bus._subscribers.clear()  # noqa: SLF001
 
     registered, events = run_ticket(
         owner_id=alice,
@@ -265,7 +264,7 @@ def test_finalize_keeps_the_provider_columns_frozen_at_creation(alice, monkeypat
     import backend.core.runtime_config as rc
     from backend.core.providers import ProviderSpec
     from backend.services import document_service, llm_factory
-    from backend.services.job_stream import job_bus
+    from backend.services.jobs.stream import job_bus
     from fakes import ScriptedLLM
     from ticket_support import run_ticket_in_flight
 
