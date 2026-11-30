@@ -92,7 +92,7 @@ def _seed_provider(
     `.env` 里连字段都没有了。所以用例必须先落一条配置，否则验到的是
     「没有可用模型配置」那条分支，而不是想验的那条。
     """
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from backend.core import crypto
     from conftest import model_providers as ModelProviderRepository, system_config as SystemConfigRepository
     provider_id = "cfg_health001"

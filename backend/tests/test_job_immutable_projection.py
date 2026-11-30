@@ -65,7 +65,7 @@ def _raw(job_id: int) -> dict[str, Any]:
 
 def _seed_provider(*, provider_id: str = "cfg_proj01", name: str = "定格用配置") -> str:
     """落一条供应商配置并设为使用中，返回 id。"""
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from conftest import model_providers, system_config
 
     model_providers.create(
@@ -217,7 +217,7 @@ def test_registered_ticket_freezes_the_same_snapshot(
     算好作为数据随单走；两者都不在收尾时重读。假环境用 `temp_skills_root`
     里的技能包（不替换 `describe_kind` 内部零件）。
     """
-    import backend.core.runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from conftest import write_skill_package
     from ticket_support import build_and_register
 
@@ -261,7 +261,7 @@ def test_finalize_keeps_the_provider_columns_frozen_at_creation(alice, monkeypat
     派发 → 订阅」：造单时传入一份假的「原始配置」快照，派发后即使后台配置被切成
     另一套，收尾落库的四列与订阅者收到的回执都只能来自同一份定格值。
     """
-    import backend.core.runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from backend.core.providers import ProviderSpec
     from backend.services import document_service, llm_factory
     from backend.services.jobs.stream import job_bus

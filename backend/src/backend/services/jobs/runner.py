@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Sequence
 from backend.core.contracts import StreamEvent
 from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
-from backend.core.runtime_config import use_config
+from backend.services.runtime_config_service import use_config
 from backend.core.request_context import current_request_id
 from backend.repositories.chat_turn_repo import ChatTurnRepository, to_history_item
 from backend.repositories.generation_job_repo import (
@@ -57,10 +57,6 @@ from backend.repositories.generation_job_repo import (
 )
 from backend.repositories.job_event_repo import JobEventRepository
 from backend.repositories.solution_repo import SolutionRepository
-from backend.services import (
-    conversation_service,
-    document_service,
-)
 from backend.services.jobs import (
     claimer as job_claimer,
     recovery as job_recovery,
@@ -110,7 +106,7 @@ def _immutable_projection(
     `config` 是「造单」传入的定格快照：不给时在这里取一次生产真值，
     造单与登记共用同一份值，生成中途改后台配置不会让这一单漂移。
     """
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
 
     config = config if config is not None else rc.get_runtime_config()
     spec = config.active_provider
@@ -795,6 +791,8 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
     """按任务类型复用 `document_service.get_service()` 的流式入口，返回 `StreamEvent` 流。"""
     if kind == "chat":
         return _chat_event_stream(request)
+    from backend.services import document_service
+
     svc = document_service.get_service()
     sol_ctx = _request_solution_context(kind, request)
     if kind == "prd":
@@ -878,6 +876,8 @@ def _chat_event_stream(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
 
 async def _chat_events(request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
     """驱动一轮无状态对话（票 #109：以 `chat_turns` 为唯一历史来源，不再读写 `chat_sessions`）。"""
+    from backend.services import conversation_service
+
     owner_id = int(request.get("owner_id") or 0)
     solution_id = int(request.get("solution_id") or 0)
     stage = str(request.get("stage") or "")

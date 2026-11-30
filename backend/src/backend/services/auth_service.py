@@ -14,20 +14,19 @@ import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
 
 from backend.core.clock import utc_now
 from backend.core.config import get_settings
 from backend.core.engine import session_scope
 from backend.core.errors import ErrorCode
 from backend.core.models import User as UserModel
-from backend.core.runtime_config import get_runtime_config
 from backend.repositories.auth_repo import (
     AuthSessionRepository,
     InviteCodeRepository,
     LoginFailureRepository,
     UserRepository,
 )
+from backend.services.runtime_config_service import get_runtime_config
 
 # scrypt 参数：n=2**14（16384）是交互式登录场景的常用下限，单次约 16MB 内存，
 # 足以让 GPU 批量破解变得不划算。用标准库实现，因此**不需要引入任何新依赖**。
@@ -127,43 +126,8 @@ def _sha256(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 登录凭据：签发 / 校验 / 吊销
+# 登录凭据：不透明 token + 会话表（票 #113 移除单实现 TokenIssuer 协议，改回条件见 ARCHITECTURE.md §5.22）
 # ---------------------------------------------------------------------------
-
-
-class TokenIssuer(Protocol):
-    """登录凭据的抽象。
-
-    把「用什么机制表示登录态」关进一个实现里，业务代码只依赖这三个方法。
-    换 JWT 时新增一个实现即可，不需要改动路由与本服务的其他部分。
-    """
-
-    def issue(self, user_id: int) -> tuple[str, datetime]:
-        """签发凭据（**不动**该用户已有的会话）。
-
-        Returns:
-            `(写入 Cookie 的值, 过期时间)`。
-        """
-        ...
-
-    def replace(self, user_id: int) -> tuple[str, datetime]:
-        """签发凭据并**吊销该用户此前的全部会话**。
-
-        单点登录的语义在这里：新登录让旧的立刻失效。删除与插入必须原子完成，
-        因此实现把它交给 `AuthSessionRepository.replace_for_user`。
-
-        Returns:
-            `(写入 Cookie 的值, 过期时间)`。
-        """
-        ...
-
-    def verify(self, credential: str) -> int | None:
-        """校验凭据，返回用户 id；无效或已过期返回 None。"""
-        ...
-
-    def revoke(self, credential: str) -> None:
-        """吊销凭据（登出时调用）。"""
-        ...
 
 
 class OpaqueSessionIssuer:
@@ -227,10 +191,10 @@ class OpaqueSessionIssuer:
                 AuthSessionRepository(session).delete(_sha256(credential))
 
 
-_issuer: TokenIssuer | None = None
+_issuer: OpaqueSessionIssuer | None = None
 
 
-def get_token_issuer() -> TokenIssuer:
+def get_token_issuer() -> OpaqueSessionIssuer:
     """返回进程内共享的凭据签发器（懒加载单例）。
 
     单例只承载「用哪种签发方式」，**不承载有效期**——有效期由 `OpaqueSessionIssuer.ttl()`

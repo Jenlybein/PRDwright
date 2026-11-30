@@ -57,10 +57,10 @@ def _reset_runtime_state() -> None:
     # 运行时配置有进程内快照（TTL 5 秒）与 `.env` 快照缓存。不清的话，
     # 「上一个用例往 system_config 写了覆盖项」会带进下一个用例——
     # 而 `DB_PATH` 每次都换，缓存里那份却指向旧库，症状是「查到的配置对不上」。
-    from backend.core import crypto, runtime_config, secrets
+    from backend.core import crypto
+    from backend.services import runtime_config_service as runtime_config
 
     runtime_config.invalidate()
-    secrets.reset_cache()
     crypto.reset_cache()
 
     # Engine 按库路径缓存，每个用例都会换库：必须先把上一份的连接全部关掉。

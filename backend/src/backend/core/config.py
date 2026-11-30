@@ -17,9 +17,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +28,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # config.py -> core/ -> backend/(包) -> src/ -> backend/(项目根目录)
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 ENV_FILE = BACKEND_ROOT / ".env"
+
+
+@dataclass(frozen=True, slots=True)
+class HotConfigMeta:
+    """挂在 `Settings` 字段注解上的热配置元数据（白名单 / 分组 / 展示文案唯一真源，票 #113）。"""
+
+    group: str
+    label: str
+    help: str
+    danger: bool = False
 
 
 class Settings(BaseSettings):
@@ -42,38 +53,63 @@ class Settings(BaseSettings):
     # --- 模型接入 ------------------------------------------------------------
     # ⚠️ **这里刻意一个字段都没有**。
     #
-    # 接哪家、走哪个协议、地址是什么、用哪个型号、输出上限多少、要不要开思考——
-    # 这些全部是**运行时数据**，只住在 `model_providers` 表里，由管理后台面板维护
-    # 理由不是洁癖，而是这些值必须能**按条**存在：同一家要配
-    # 「生产」「测试」两条时，一个进程级变量根本表达不了「这次用哪条」。
-    #
-    # 密钥**值**仍在 `.env`（或进程环境）里，数据库只存变量名——
-    # 那是安全边界，与「配置放哪」是两件事：配置可以进库，凭据不行。
-    # 密钥按**变量名**取（`core/secrets.lookup_env`），不经过 `Settings`，
-    # 所以新增一条配置不必改代码、也不必重启。
+    # 接哪家、走哪个协议、地址是什么、用哪个型号、输出上限多少、要不要开思考与加密后的密钥——
+    # 全部作为运行时数据住在 `model_providers` 表里，由管理后台维护（密钥用主密钥加密落库，
+    # 见 `core/crypto.py`）。
 
     # --- Token 预算（事前） --------------------------------------------------
     # 事后计量（llm_meter）只能告诉你「刚才花了多少」；这几个开关负责在调用
     # **发出之前**拦住明显失控的请求（如章节上下文滚雪球）。详见 services/token_budget.py。
-    llm_budget_enabled: bool = Field(
+    llm_budget_enabled: Annotated[
+        bool,
+        HotConfigMeta(
+            group="llm",
+            label="启用事前预算检查",
+            help="关闭后只做事后计量、不做拦截。仅在排查「是不是误拦了正常请求」时临时关闭。",
+            danger=True,
+        ),
+    ] = Field(
         default=True,
         description="是否在调用模型前做 token 预算检查。关闭后只做事后计量，"
         "不做任何拦截——仅在排查「是不是误拦了正常请求」时临时关闭。",
     )
-    llm_budget_default_cap: int = Field(
+    llm_budget_default_cap: Annotated[
+        int,
+        HotConfigMeta(
+            group="llm",
+            label="默认业务顶（token）",
+            help="有效预算 = min(物理顶, 业务顶)。物理顶＝当前配置的上下文窗口 − 预留输出，"
+            "业务顶＝这一项。故意设得比物理顶小：让输入在逼近模型极限前就收束，"
+            "而不是等上游返回一句厂商自己的报错（那时钱已经花了）。",
+        ),
+    ] = Field(
         default=120_000,
         ge=1,
         description="业务顶的默认值（token）。故意小于模型的物理窗口：让用户在逼近"
         "模型极限之前就先收束，而不是等到上游返回一句厂商自己的报错。",
     )
-    llm_budget_caps: str = Field(
+    llm_budget_caps: Annotated[
+        str,
+        HotConfigMeta(
+            group="llm",
+            label="按步骤覆盖业务顶",
+            help="形如 prd:writing=60000,api_docs=40000。写错的项会被忽略而不是让服务起不来。",
+        ),
+    ] = Field(
         default="",
         description="按 step 覆盖业务顶，形如 `prd:writing=60000,api_docs=40000`。"
         "step 是「任务类型:阶段」（如 prd:writing / prd:reviewing）；只写任务类型"
         "（如 `prd=60000`）则对该类型下所有阶段生效。未列出的 step 用 "
         "llm_budget_default_cap；格式写错的项会被忽略而不是让服务起不来。",
     )
-    llm_budget_warn_ratio: float = Field(
+    llm_budget_warn_ratio: Annotated[
+        float,
+        HotConfigMeta(
+            group="llm",
+            label="预算告警比例",
+            help="估算值达到有效预算的这个比例时记一条告警（随回执返回）。只提示、不拦截。",
+        ),
+    ] = Field(
         default=0.8,
         gt=0,
         le=1,
@@ -93,31 +129,71 @@ class Settings(BaseSettings):
     # 三个默认值全是 0（不限）——这是刻意的：升级后不配置就等于没这回事，
     # 「零变化」是结构保证，不是靠人记得别设值。
     # 单个用户的覆盖值在 `users` 表的三列里（-1 跟随这里，0 不限，N 具体值）。
-    quota_daily_task_limit: int = Field(
+    quota_daily_task_limit: Annotated[
+        int,
+        HotConfigMeta(
+            group="quota",
+            label="每人每日生成次数",
+            help="0 表示不限。只统计已收尾与在飞的任务——失败与被取消的不吃额度，"
+            "否则一次上游故障就会把所有人的额度清零。",
+        ),
+    ] = Field(
         default=0,
         ge=0,
         description="每个用户每天最多**发起**多少次生成；0 表示不限。"
         "只统计已收尾与在飞的任务，失败与被取消的不吃额度（系统故障不该罚用户）。",
     )
-    quota_daily_token_limit: int = Field(
+    quota_daily_token_limit: Annotated[
+        int,
+        HotConfigMeta(
+            group="quota",
+            label="每人每日 Token 上限",
+            help="0 表示不限，统计输入 + 输出。只算任务收尾时落库的实际用量，"
+            "所以在飞任务尚未计入——它必须与并发上限一起用，单靠它拦不住同时开多个大任务。",
+            danger=True,
+        ),
+    ] = Field(
         default=0,
         ge=0,
         description="每个用户每天最多消耗多少 token（输入 + 输出）；0 表示不限。"
         "按任务收尾时落库的实际用量统计，运行中的消耗尚未计入——"
         "所以它必须与并发上限配合，单靠它拦不住同时开多个大任务。",
     )
-    quota_max_running: int = Field(
+    quota_max_running: Annotated[
+        int,
+        HotConfigMeta(
+            group="quota",
+            label="每人同时运行任务数",
+            help="0 表示不限。这一项防的不是钱而是队列：一个人开满并发会拖慢所有人的生成。",
+        ),
+    ] = Field(
         default=0,
         ge=0,
         description="每个用户同时最多几个任务在跑；0 表示不限。"
         "这一项防的不是钱而是队列：一个人开满并发会拖慢所有人的生成。",
     )
-    quota_enforce: bool = Field(
+    quota_enforce: Annotated[
+        bool,
+        HotConfigMeta(
+            group="quota",
+            label="超限时真的拦截",
+            help="关闭后只记日志不拒绝（事件名 quota.exceeded），用于先观察真实用量分布。",
+            danger=True,
+        ),
+    ] = Field(
         default=True,
         description="False 时**只记日志不拦截**：用于刚开放额度、想先看真实用量分布"
         "而不想立刻拒绝用户的场景。日志里的事件名是 `quota.exceeded`。",
     )
-    quota_timezone_offset_minutes: int = Field(
+    quota_timezone_offset_minutes: Annotated[
+        int,
+        HotConfigMeta(
+            group="quota",
+            label="每日重置时区（分钟）",
+            help="默认 480（东八区，即北京时间 00:00 重置）。必须由服务端定，"
+            "否则用户改一下浏览器时区就能把日界挪走、绕开额度。",
+        ),
+    ] = Field(
         default=480,
         ge=-720,
         le=840,
@@ -129,7 +205,16 @@ class Settings(BaseSettings):
     # 背景：三家 SDK 各自带着「默认重试 2 次 + 默认超时 600 秒」在跑，而项目从未显式
     # 配置过它们——不知道重试在发生，比没有重试更糟。下面四个开关把这件事摆到明面上，
     # 并把重试收归 `stream_reply` 自己管，让废弃的尝试也能被计量。
-    llm_timeout: float = Field(
+    llm_timeout: Annotated[
+        float,
+        HotConfigMeta(
+            group="llm",
+            label="帧间隔超时（秒）",
+            help="相邻两次数据之间最多等多久。0 表示沿用各家 SDK 默认值。"
+            "⚠️ 它不是总时长：一个每 59 秒才吐一个字的模型，能把调用无限拖下去而不触发它。"
+            "要约束总时长请用下面的「墙钟硬顶」。",
+        ),
+    ] = Field(
         default=60.0,
         ge=0,
         description="单次调用的**帧间隔**超时（秒）：相邻两次数据之间最多等多久。"
@@ -137,21 +222,42 @@ class Settings(BaseSettings):
         "一个每 59 秒才吐一个字的模型会把这次调用无限拖下去（要约束总时长请配 "
         "llm_total_timeout）。0 表示沿用各家 SDK 自己的默认值（实测三家均为 600 秒）。",
     )
-    llm_total_timeout: float = Field(
+    llm_total_timeout: Annotated[
+        float,
+        HotConfigMeta(
+            group="llm",
+            label="单次调用墙钟硬顶（秒）",
+            help="帧间隔超时管不住「一直在吐、只是很慢」的模型，用它兜底。0 表示不设硬顶。",
+        ),
+    ] = Field(
         default=1800.0,
         ge=0,
         description="单次调用的墙钟硬顶（秒），超时即取消这次调用。"
         "由上一条推导而来：帧间隔超时管不住「一直在吐、只是很慢」的情况。"
         "0 表示不设硬顶。此范围要留足余量——触发时机是按章节调用，不是整份 PRD。",
     )
-    llm_max_retries: int = Field(
+    llm_max_retries: Annotated[
+        int,
+        HotConfigMeta(
+            group="llm",
+            label="单次调用重试次数",
+            help="只在「尚未产出任何内容」时重试；已经开始吐字就不再重试（增量撤不回）。",
+        ),
+    ] = Field(
         default=1,
         ge=0,
         description="单次调用在**尚未产出任何内容之前**失败时，最多额外重试几次。"
         "一旦已经向前端交付过增量就不再重试（增量撤不回，重来会产生重复内容）。"
         "各适配器的 `max_retries` 会显式设为 0，避免 SDK 内部再重试一层。",
     )
-    llm_retry_delay: float = Field(
+    llm_retry_delay: Annotated[
+        float,
+        HotConfigMeta(
+            group="llm",
+            label="重试间隔（秒）",
+            help="固定退避。次数只有一次，用不上指数退避；留一点间隔是为了避开上游刚抖动完的那几个瞬间。",
+        ),
+    ] = Field(
         default=1.5,
         ge=0,
         description="两次尝试之间的等待秒数（固定退避）。次数只有一次，"
@@ -165,25 +271,52 @@ class Settings(BaseSettings):
     #
     # ⚠️ 这个上限只能靠**换一个模型实例**生效：`VolcanoArkChatModel._astream` 只读
     # `self.max_tokens`，`astream()` 传 kwargs 不生效（见 `services/llm_factory.py`）。
-    doc_review_max_tokens: int = Field(
+    doc_review_max_tokens: Annotated[
+        int,
+        HotConfigMeta(
+            group="review",
+            label="整篇审核输出上限",
+            help="审核只吐一段 JSON 批注，不需要生成级的上限。太小会导致 JSON 被截断、审核按通过处理。",
+        ),
+    ] = Field(
         default=2048,
         ge=256,
         description="整篇文档（PRD / 接口文档 / 提示词套件）审核这次调用的 max_tokens。",
     )
-    review_rewrite_min_severity: Literal["high", "medium", "low"] = Field(
+    review_rewrite_min_severity: Annotated[
+        Literal["high", "medium", "low"],
+        HotConfigMeta(
+            group="review",
+            label="触发改写的最低严重度",
+            help="默认 high。选 medium 会让「几乎必然命中」的批注也触发改写，时延翻倍而收益很小。",
+            danger=True,
+        ),
+    ] = Field(
         default="high",
         description="触发改写的最低严重度，三份产物共用。"
         "默认 `high`：medium 里有「空泛表述」「结构不符」这类几乎必然命中的口径，"
         "按它改写会把「审一次 → 改一次」变成常态，时延翻倍而收益极小。"
         "审核结论里的 issues 不受此影响——medium 照样报给用户，只是不自动改。",
     )
-    doc_section_rewrite_enabled: bool = Field(
+    doc_section_rewrite_enabled: Annotated[
+        bool,
+        HotConfigMeta(
+            group="review",
+            label="整篇改写按章节进行",
+            help="关闭后退回整篇重写：更省调用次数，但改动更容易溢出到无关章节。",
+        ),
+    ] = Field(
         default=True,
         description="整篇文档改写是否走「分节改写」（只重写受影响的章节）。"
         "关掉即退回整篇重写——这是分节改写出问题时的一键回退开关。",
     )
 
     # --- 技能包（PRD 生成的提示词资产） --------------------------------------
+    skills_dir: str = Field(
+        default="",
+        validation_alias=AliasChoices("PRDWRIGHT_SKILLS_DIR", "SKILLS_DIR"),
+        description="技能包根目录覆盖路径；留空时默认定位仓库根目录下的 skills/。",
+    )
     skills_strict: bool = Field(
         default=False,
         # ⚠️ 这一项的名字和字段名不一致，所以必须显式声明别名：pydantic 默认按
@@ -342,7 +475,15 @@ class Settings(BaseSettings):
         "关闭时所有接口放行，并以内置的 dev 用户身份运行，便于本地功能调试。"
         "**生产环境必须保持开启**。",
     )
-    auth_session_ttl_hours: int = Field(
+    auth_session_ttl_hours: Annotated[
+        int,
+        HotConfigMeta(
+            group="auth",
+            label="会话有效期（小时）",
+            help="默认 168（7 天）。⚠️ 只影响新登录：已发出会话的过期时间在签发时就"
+            "写死在库里，改小它不会让现有登录立刻失效——想立刻踢人用用户页的「强制下线」。",
+        ),
+    ] = Field(
         default=168,
         ge=1,
         description="登录会话的有效时长（小时），默认 7 天。过期后需要重新登录。",
@@ -351,7 +492,16 @@ class Settings(BaseSettings):
         default="prdwright_session",
         description="存放会话 token 的 Cookie 名称。",
     )
-    auth_cookie_secure: bool = Field(
+    auth_cookie_secure: Annotated[
+        bool,
+        HotConfigMeta(
+            group="auth",
+            label="会话 Cookie 仅走 HTTPS",
+            help="部署到 HTTPS 后应打开。⚠️ 本地 http 调试必须关闭，否则浏览器不回传 Cookie，"
+            "表现为「登录提示成功、刷新又变未登录」。",
+            danger=True,
+        ),
+    ] = Field(
         default=False,
         description="会话 Cookie 是否只允许通过 HTTPS 传输。"
         "本地 http 调试必须为 false，部署到 HTTPS 环境后应改为 true。",
@@ -361,19 +511,41 @@ class Settings(BaseSettings):
         description="初始邀请码。首次启动且 invite_codes 表为空时自动播种这一条"
         "（不限使用次数、永不过期）；注册时必须填写有效的邀请码。",
     )
-    auth_allow_register: bool = Field(
+    auth_allow_register: Annotated[
+        bool,
+        HotConfigMeta(
+            group="auth",
+            label="开放自助注册",
+            help="关闭后注册接口一律拒绝，已有账号登录不受影响；新账号只能由管理员或运维脚本创建。",
+        ),
+    ] = Field(
         default=True,
         description="是否开放自助注册。关闭后注册接口一律拒绝，新账号只能由管理员"
         "或运维脚本创建。已有账号的登录不受影响。",
     )
-    login_max_attempts: int = Field(
+    login_max_attempts: Annotated[
+        int,
+        HotConfigMeta(
+            group="auth",
+            label="登录失败次数阈值",
+            help="同一账号在窗口内失败超过这个次数后，每次登录都会先等一会儿（2/4/8 秒封顶）。"
+            "刻意不锁账号：硬锁会被人故意拿来把别人挡在门外。0 表示不限流。",
+        ),
+    ] = Field(
         default=5,
         ge=0,
         description="同一账号在一个时间窗内允许的失败次数。超过后每次登录都会被"
         "**递增延时**（2/4/8 秒封顶）而不是锁定账号——锁定会被人拿来把别人挡在门外。"
         "填 0 表示完全不限流（不建议）。",
     )
-    login_failure_window_minutes: int = Field(
+    login_failure_window_minutes: Annotated[
+        int,
+        HotConfigMeta(
+            group="auth",
+            label="登录失败计数窗口（分钟）",
+            help="只统计这段时间内的失败。窗口外的记录会在下次登录时顺手清掉，表不会无限增长。",
+        ),
+    ] = Field(
         default=15,
         ge=1,
         description="登录失败次数的统计窗口（分钟）。窗口外的失败不再计入，"
@@ -474,6 +646,17 @@ class Settings(BaseSettings):
         if self.log_dir:
             return Path(self.log_dir).expanduser().resolve()
         return BACKEND_ROOT / "logs"
+
+
+def hot_config_fields() -> dict[str, HotConfigMeta]:
+    """从 `Settings.model_fields` 的 `HotConfigMeta` 注解派生全部热配置项（唯一真源）。"""
+    result: dict[str, HotConfigMeta] = {}
+    for name, info in Settings.model_fields.items():
+        for meta in info.metadata:
+            if isinstance(meta, HotConfigMeta):
+                result[name] = meta
+                break
+    return result
 
 
 @lru_cache(maxsize=1)

@@ -453,8 +453,8 @@ def test_skills_dir_is_read_from_the_dotenv_file(tmp_path, monkeypatch):
     于是「`cp .env.example .env` 再把路径填进去」完全无效，只有 Docker / systemd
     那种真环境变量才行。模板给的正是前者这种用法。
     """
-    from backend.core import secrets as secrets_module
-    from backend.services.skill_registry import skills_root
+    from backend.core.config import Settings
+    from backend.services import skill_registry
 
     fake_root = tmp_path / "skills-from-dotenv"
     fake_root.mkdir()
@@ -462,9 +462,7 @@ def test_skills_dir_is_read_from_the_dotenv_file(tmp_path, monkeypatch):
     env_file.write_text(f"PRDWRIGHT_SKILLS_DIR={fake_root.as_posix()}\n", encoding="utf-8")
 
     monkeypatch.delenv("PRDWRIGHT_SKILLS_DIR", raising=False)
-    monkeypatch.setattr(secrets_module, "_env_file_path", lambda: env_file)
-    secrets_module.reset_cache()
-    try:
-        assert skills_root() == fake_root
-    finally:
-        secrets_module.reset_cache()
+    monkeypatch.setattr(
+        skill_registry, "get_settings", lambda: Settings(_env_file=env_file)
+    )
+    assert skill_registry.skills_root() == fake_root

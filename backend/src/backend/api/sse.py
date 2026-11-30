@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from backend.api import schemas
 from backend.core.errors import ErrorCode
-from backend.core.runtime_config import get_runtime_config, use_config
+from backend.services.runtime_config_service import get_runtime_config, use_config
 
 # SSE 结束标记，前端收到后主动关闭连接
 SSE_DONE = "[DONE]"

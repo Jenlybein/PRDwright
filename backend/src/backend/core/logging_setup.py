@@ -44,13 +44,11 @@ import threading
 import time
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
-from typing import Any
+from typing import Any, Callable
 
 from backend.core.config import get_settings
 from backend.core.clock import utc_ms_text
-from backend.core.engine import session_scope
 from backend.core.request_context import current_request_id
-from backend.repositories.log_repo import LogRepository
 
 # `LogRecord` 自带的标准属性，外加本模块**单独处理**的 `request_id`。
 # 凡是不在这个集合里的键，都视为调用方通过 `extra=` 挂上的业务字段。**这是个排除法**：
@@ -266,6 +264,7 @@ class LogStoreHandler(logging.Handler):
         batch_size: int,
         interval: float,
         min_level: int = logging.INFO,
+        writer: Callable[[list[dict[str, Any]]], Any] | None = None,
     ) -> None:
         super().__init__(level=min_level)
         # 只为格式化 traceback 而持有：`formatException` 是 `Formatter` 的方法，
@@ -273,6 +272,7 @@ class LogStoreHandler(logging.Handler):
         # AttributeError——那类日志恰好是最该留住的（出错现场），
         # 却会静默丢掉、只在 stderr 留一行痕迹。
         self._formatter = logging.Formatter()
+        self._writer = writer
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=capacity)
         self._batch_size = batch_size
         self._interval = interval
@@ -379,14 +379,11 @@ class LogStoreHandler(logging.Handler):
         return batch
 
     def _write(self, batch: list[dict[str, Any]]) -> None:
-        """写一批；失败只降级，绝不抛出（抛出会打断后台线程，此后日志全丢）。
-
-        这里用 `session_scope()` 是安全的：本方法跑在日志后台线程里，是**同步**的，
-        块内没有 `await`。整批一个事务，要么全进库要么全不进。
-        """
+        """写一批；失败只降级，绝不抛出（落库回调由启动期装配根注入，票 #113）。"""
+        if self._writer is None:
+            return
         try:
-            with session_scope() as session:
-                LogRepository(session).insert_many(batch)
+            self._writer(batch)
         except Exception:  # noqa: BLE001 - 日志写入的任何失败都必须就地吞掉
             _module_logger.warning(
                 "日志落库失败，%d 条未入库（仍已写入日志文件）",
@@ -416,14 +413,15 @@ def _current_formatter(root: logging.Logger) -> logging.Formatter | None:
     return None
 
 
-def install_log_persistence() -> None:
-    """把「日志留下来」的两路 handler 挂上：轮转文件（必开）+ 落库（可关）。
+def install_log_persistence(
+    *,
+    writer: Callable[[list[dict[str, Any]]], Any] | None = None,
+    pruner: Callable[[int, int], Any] | None = None,
+) -> None:
+    """把「日志留下来」的两路 handler 挂上：轮转文件（必开）+ 落库（可关，由启动期注入）。
 
-    ⚠️ 调用时机必须在 `prepare_schema()` **之后**——否则 `app_logs` 表还不存在，
-    服务启动那批日志会全部写失败并降级，
-    而「启动日志恰好没有」是最容易被忽略、也最影响排障的一种丢数据。
-
-    幂等：重复调用不会挂第二个（日志翻倍）。这在 `--reload` 与测试里都可能发生。
+    `writer` / `pruner` 由装配根（`main.py`）在 `prepare_schema()` 之后注入，
+    保证 `core/` 不反向依赖 `repositories/`（票 #113）。
     """
     if _persist_handlers:
         return
@@ -433,7 +431,6 @@ def install_log_persistence() -> None:
     formatter = _current_formatter(root) or _build_formatter(settings.log_format)
 
     # --- 轮转文件：永远开 ----------------------------------------------------
-    # 它是「不丢」的兜底。落库可以关，文件不行——关了就退回 v4 之前「进程一停全没」。
     try:
         log_dir = settings.log_dir_path
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -448,8 +445,6 @@ def install_log_persistence() -> None:
         root.addHandler(file_handler)
         _persist_handlers.append(file_handler)
     except OSError as exc:
-        # 目录不可写时**不能让服务起不来**：日志是辅助设施，
-        # 它挂了应该降级成「只输出控制台」，而不是把整个后端拦在启动之外。
         _module_logger.warning(
             "日志文件不可用（%s），日志将只输出到控制台",
             exc,
@@ -457,32 +452,28 @@ def install_log_persistence() -> None:
         )
 
     # --- 落库：可关 ----------------------------------------------------------
-    if not settings.log_db_enabled:
+    if not settings.log_db_enabled or writer is None:
         return
     store = LogStoreHandler(
         capacity=settings.log_db_queue_size,
         batch_size=settings.log_db_batch_size,
         interval=settings.log_db_flush_interval,
         min_level=_resolve_level(settings.log_db_min_level),
+        writer=writer,
     )
     setattr(store, _PERSIST_MARKER, True)
     root.addHandler(store)
     _persist_handlers.append(store)
 
-    # 启动时裁一次：上次进程留下的过期日志不必留到运行时再慢慢淘汰。
-    # 这里的异常同样要吞掉——裁剪失败只意味着「暂时多占点空间」，不值得拖住启动。
-    try:
-        with session_scope() as session:
-            LogRepository(session).prune(
-                retention_days=settings.log_retention_days,
-                max_rows=settings.log_max_rows,
+    if pruner is not None:
+        try:
+            pruner(settings.log_retention_days, settings.log_max_rows)
+        except Exception:  # noqa: BLE001
+            _module_logger.warning(
+                "日志裁剪失败，将在下次启动时重试",
+                exc_info=True,
+                extra={"event": "log.prune_failed"},
             )
-    except Exception:  # noqa: BLE001
-        _module_logger.warning(
-            "日志裁剪失败，将在下次启动时重试",
-            exc_info=True,
-            extra={"event": "log.prune_failed"},
-        )
 
 
 def shutdown_log_persistence() -> None:

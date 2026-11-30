@@ -20,7 +20,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from backend.core.contracts import StreamEvent
 from backend.core.errors import ErrorCode
-from backend.core.runtime_config import get_runtime_config
+from backend.services.runtime_config_service import get_runtime_config
 from backend.services.doc_outline import outline_events
 from backend.services.doc_skeleton import extract_headings
 from backend.services.document_products import (

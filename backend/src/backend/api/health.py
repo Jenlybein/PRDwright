@@ -50,7 +50,7 @@ from sqlalchemy import text
 
 from backend.core.dialect import write_probe
 from backend.core.engine import get_engine
-from backend.core.runtime_config import get_runtime_config, provider_key_present
+from backend.services.runtime_config_service import get_runtime_config, provider_key_present
 from backend.services.job_drain import drain_controller
 from backend.services.skill_registry import (
     audit_skills,

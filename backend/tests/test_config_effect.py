@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from backend.core import runtime_config as rc
+from backend.services import runtime_config_service as rc
 from backend.core.config import get_settings
 from backend.core.contracts import StreamEvent
 from dbsupport import connect

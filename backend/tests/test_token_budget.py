@@ -20,7 +20,7 @@ from langchain_core.messages import AIMessageChunk, BaseMessage, HumanMessage, S
 
 from backend.core.config import get_settings
 from backend.core.errors import ErrorCode
-from backend.core.model_registry import resolve_limits, input_ceiling
+from backend.core.providers import resolve_limits, input_ceiling
 from backend.services.llm_meter import RunMeter, use_meter
 from backend.services.stream_reply import astream_text, iter_reply_events
 from backend.services.token_budget import (
@@ -252,7 +252,7 @@ def _seed_ark_provider() -> None:
     """
     import json
 
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from conftest import model_providers as ModelProviderRepository, system_config as SystemConfigRepository
     provider_id = "cfg_budget001"
     ModelProviderRepository.create(

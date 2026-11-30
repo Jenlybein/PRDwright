@@ -14,7 +14,7 @@ from backend.api import schemas
 from backend.api.login_flow import set_session_cookie, wait_login_delay
 from backend.core.config import get_settings
 from backend.core.errors import AppError, ErrorCode
-from backend.core.runtime_config import get_runtime_config
+from backend.services.runtime_config_service import get_runtime_config
 from backend.services import auth_service
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])

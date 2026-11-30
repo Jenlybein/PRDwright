@@ -35,7 +35,7 @@ from langchain_core.messages import AIMessageChunk, BaseMessage
 
 from backend.core.contracts import StreamEvent
 from backend.core.errors import AppError, ErrorCode
-from backend.core.runtime_config import get_runtime_config
+from backend.services.runtime_config_service import get_runtime_config
 from backend.core.request_context import current_request_id
 from backend.services import jobs
 from backend.services.llm_factory import StreamingChatModel

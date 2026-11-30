@@ -44,7 +44,7 @@ def _use_provider(*, api_key: str = "test-key", **overrides: Any) -> str:
     import json
     import uuid
 
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from backend.core import crypto
     from conftest import model_providers as ModelProviderRepository, system_config as SystemConfigRepository
     provider_id = "cfg_" + uuid.uuid4().hex[:10]

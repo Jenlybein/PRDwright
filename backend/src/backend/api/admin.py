@@ -37,7 +37,7 @@ from backend.api.deps import require_admin
 from backend.api.login_flow import set_session_cookie, wait_login_delay
 from backend.core.errors import AppError
 from backend.core.providers import PRESETS
-from backend.services import admin_config_service, admin_service, auth_service
+from backend.services import runtime_config_service as admin_config_service, admin_service, auth_service
 from backend.services.auth_service import AuthError, User
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])

@@ -496,6 +496,24 @@
 
 **取舍**：选「`job_drain.py` 留在 `services/` 包外、仅消费 `jobs.{in_flight,wait_for_in_flight}` 抽象句柄」而不选并入 `jobs/` 包内：排空是进程生命周期协调者（同时管 `/readyz` 摘流、信号接管与日志 flush），留在包外天然验证 `jobs` 抽象句柄接口足够完备、不泄 `JobRuntime`。
 
+### 5.22 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理（#113）
+
+**目标**：彻底消除全仓仅剩的 2 处 `core/ → repositories/` 分层倒挂，将热配置读侧与管理后台写侧合为单一深模块并由 `Settings` 注解单源派生 21 项元数据，给 `llm_factory` 补上公开 `build_llm` 接缝、统一 `ProviderSpec.input_ceiling()`，并清理 5 处已退化的浅残骸。
+
+**范围（含本期不做）**：
+- 本期做：合并原 `core/runtime_config.py` 与 `services/admin_config_service.py` 为 `backend/src/backend/services/runtime_config_service.py`（读写同源、单事务写 + 提交后自动失效缓存、清理 3 处 SQLite `0/1` 布尔强转）；`core/logging_setup.py` 改为启动期由 `main.py` 注入落库/裁剪回调，并在 `test_layering.py` 增加禁止 `core/ → repositories/` 与 `core/ → services/` 守卫；21 项热配置元数据（白名单、分组、标签、帮助文案、高危标记、枚举选项）全部由 `core/config.py::Settings` 字段注解单源派生，清除 `config.py` 内互相矛盾的旧注释；`llm_factory.py` 公开 `build_llm(spec, ...)` 消除 `test_provider` 穿透 `_BUILDERS`；将原 `core/model_registry.py` 并入 `core/providers.py` 并提供唯一 `ProviderSpec.input_ceiling()`；删除 `core/secrets.py`（`PRDWRIGHT_SKILLS_DIR` 并入 `Settings.skills_dir`）、删除 `core/paths.py`（内联至 `core/database.py` 并修复 `backend/scripts/auth_cli.py` 对旧 SQLite 路径与已删模块的引用）、清理 `core/database.py` / `core/types.py` / `core/dialect.py` 中不可达的多方言冗余包装，删除 `services/auth_service.py` 中仅有单一实现的 `TokenIssuer` 协议。
+- 本期不做：不改动数据库表结构与迁移链（`head` 保持 `0009`）；不改动管理端 HTTP 接口路径与响应字段契约。
+
+**设计**：
+1. **严格单向分层（`api → services → repositories → core`）**：`core/logging_setup.py::install_log_persistence(writer=..., pruner=...)` 由装配根 `main.py` 注入 `LogRepository` 回调，不再反向导入仓储；热配置整体迁入 `services/runtime_config_service.py`，通过内部写事务包装器在单事务提交后自动 `invalidate()`，消除 6 处手工失效调用与创建供应商时的多事务碎片。
+2. **热配置元数据单真源（`core/config.py::HotConfigMeta`）**：21 项热配置字段直接在 `Settings` 上以 `Annotated[..., HotConfigMeta(group=..., label=..., help=..., danger=...)]` 声明；`WHITELIST`、控件类型、枚举选项（从 `Literal` 推导）与校验上下界全部从 `Settings.model_fields` 自动派生，新增热配置项只需改一处。
+3. **供应商能力与工厂接缝（`core/providers.py` + `services/llm_factory.py`）**：`ModelLimits`、`resolve_limits`、`input_ceiling` 折叠入 `core/providers.py`，`ProviderSpec.input_ceiling(override=0)` 成为全仓唯一物理输入上限计算源；`llm_factory.build_llm(spec, *, temperature=..., timeout=...)` 成为公开工厂入口，`test_provider` 不再直摸 `_BUILDERS`。
+4. **浅残骸清理**：删除仅剩 1 处调用的 `core/secrets.py`（`skills_dir` 入 `Settings`）与 1 处调用的 `core/paths.py`（内联至 `core/database.py`，并同步把 `backend/scripts/auth_cli.py` 迁到 Postgres 入口）；移除单实现 `TokenIssuer` 协议，直接持有 `OpaqueSessionIssuer`。
+
+**契约**：`test_layering.py` 永久守卫 `core/` 零导入 `repositories/` 与 `services/`；管理端 `/api/admin/config*` 与 `/api/admin/providers*` 响应模型字段保持不变；`test_config_layering_and_cleanup.py` 钉住单源派生、自动失效、`build_llm` 公开接缝与 5 处浅残骸退场。
+
+**取舍**：选「删除仅有单一实现 `OpaqueSessionIssuer` 的 `TokenIssuer` `Protocol`」而不选保留空协议：单实现协议只是徒增阅读跳转的浅抽象，且本项目强依赖即时吊销（登出、改密、单点踢下线、管理员强制下线）。**何时改回来**：仅当未来演进到**多实例无共享会话存储**、**微服务间无状态传递身份**或**需接第三方签发 JWT/OIDC 令牌**时，再引入带双实现验证的 `TokenIssuer` 抽象。
+
 ---
 
 ## 6. 九层摘要表（演进索引）

@@ -98,7 +98,7 @@ def _row_count() -> int:
 
 def _seed_provider(*, provider_id: str, name: str, model: str) -> str:
     """落一条供应商配置并设为使用中，返回 id。"""
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from conftest import model_providers, system_config
 
     model_providers.create(
@@ -363,7 +363,7 @@ def test_build_is_the_public_door_for_fake_tickets(alice):
 
 def test_build_accepts_fake_config_environment(alice, monkeypatch):
     """「配置/供应商快照」是造单时传入的环境：假配置不查真库也能定格随单走。"""
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from backend.core.providers import ProviderSpec
     from backend.services.jobs import ticket as job_ticket
 
@@ -412,7 +412,7 @@ def test_config_freeze_does_not_drift_when_admin_changes_config(alice, monkeypat
     若派发再自行 `get_runtime_config()`，四格就会跟着 B 漂移；这里跨公开接缝断言
     两个出口（`run_summary` / DB 投影）与单①定格的四格同源，不探运行时的计量器。
     """
-    import backend.core.runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from conftest import system_config
 
     _seed_provider(provider_id="cfg_ticket_a", name="配置 A", model="model-A")

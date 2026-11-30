@@ -105,6 +105,25 @@ def test_layer_does_not_import_api(layer):
     )
 
 
+_CORE_FORBIDDEN_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+backend\.(?:repositories|services|api)(?:\.[\w.]+)?\s+import\b"
+    r"|import\s+backend\.(?:repositories|services|api)(?:\.[\w.]+)?\b)",
+    re.MULTILINE,
+)
+
+
+def test_core_does_not_import_repositories_services_or_api():
+    """`core/` 不得反向依赖 `repositories/`、`services/` 或 `api/`（票 #113）。"""
+    offenders: list[str] = []
+    for path in sorted((_BACKEND_SRC / "core").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for match in _CORE_FORBIDDEN_IMPORT_RE.finditer(text):
+            line_no = text.count("\n", 0, match.start()) + 1
+            line = text.splitlines()[line_no - 1].strip()
+            offenders.append(f"{path.relative_to(_BACKEND_SRC)}:{line_no} → {line}")
+    assert offenders == [], "`core/` 出现反向依赖：" + "；".join(offenders)
+
+
 def test_vendor_sdk_detector_is_not_vacuous():
     """自检：供应商 SDK 扫描规则必须真能命中直连写法。"""
     assert _VENDOR_SDK_RE.search("from arkruntime import AsyncArk")
