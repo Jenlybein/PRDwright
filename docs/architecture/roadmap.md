@@ -832,7 +832,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 已实现 |
 | **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 已实现 |
 | **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 已实现 |
-| **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 待开始 |
+| **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 已实现 |
 
 ### 16.2 本票 #105（T1）范围与验收
 
@@ -907,5 +907,17 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 新增行为与包边界守卫：`backend/tests/test_jobs_package_seam.py`（6 条，覆盖物理成包与 16 个旧文件删除、`jobs.__all__` 不泄 `JobRuntime`/`running_runtimes`/私有名、包外生产源码零内部子模块导入、`POST /api/jobs` 经单一 `jobs.submit_job` 且零多余 `get_job()`、`ticket.py` 零循环懒导入且与 `scheduler.py` 共享 `rebuild_ticket_for_resume`、全仓测试零 `_RUNTIMES.clear()`/`_TASKS.clear()` 样板）。
    - 后端离线回归：`cd backend && uv run pytest -q`（首跑 1533 passed + 修正 5 处字符串/文档路径后复测 69/69 passed，收集基线 **1545** 条 = 原 1538 + 6 新增 + 1 死符号守卫参数项；PR CI 全量跑 1545/1545）。
    - 文档同步：`docs/architecture/ARCHITECTURE.md`（§5.21 与 `services/jobs/` 路径）、`docs/architecture/roadmap.md`（§16.1、§16.8）、`docs/architecture/state-flow-design.md`；`backend/tests/test_closeout_docs.py` 全绿。
+
+### 16.9 本票 #113（T8）范围与验收
+
+1. **消除 `core/ → repositories/` 分层倒挂**：合并原 `core/runtime_config.py` 与 `services/admin_config_service.py` 为 `backend/src/backend/services/runtime_config_service.py`（读写同源、单事务 `_write_config_tx()` 提交后自动失效缓存，消除 6 处手工 `invalidate()` 与创建供应商多事务碎片）；`core/logging_setup.py` 改为装配根 `main.py` 启动期注入落库与裁剪回调；`test_layering.py` 增加禁止 `core/ → repositories|services|api` 静态守卫。
+2. **热配置单源派生与清理**：`core/config.py` 新增 `HotConfigMeta` 与 `hot_config_fields()`，21 项热配置元数据（白名单 / 分组 / 标签 / 说明 / 高危标记 / 枚举选项 / 校验上下界）全部从 `Settings` 字段注解单源派生；清除 3 处 SQLite `0/1` 布尔强转与 `config.py` 矛盾旧注释。
+3. **工厂公开接缝与浅残骸清理**：`llm_factory.build_llm(spec, ...)` 公开替代 `test_provider` 对私有 `_BUILDERS` 的穿透；`model_registry` 并入 `core/providers.py` 并提供唯一 `ProviderSpec.input_ceiling()`；删除 `core/secrets.py`（`PRDWRIGHT_SKILLS_DIR` 并入 `Settings.skills_dir`）、删除 `core/paths.py`（内联至 `core/database.py` 并把 `backend/scripts/auth_cli.py` 迁至 Postgres 入口）、清理 `core/database.py` 单元素 `_CONNECT_HOOKS` 与 `core/types.py` 残留 `_impl`、删除单实现 `TokenIssuer` 协议（改回条件记于 `ARCHITECTURE.md` §5.22）。
+4. **复测与收口（总票 #107 全部 8 票收官）**：
+   - 新增行为与分层守卫：`backend/tests/test_config_layering_and_cleanup.py`（5 条）与 `backend/tests/test_layering.py::test_core_does_not_import_repositories_services_or_api`（1 条）。
+   - 后端全量离线回归：`cd backend && uv run pytest -q`（首跑 1544 passed + 修正 4 份测试旧路径后复测 71/71 passed，收集基线 **1551** 条 = 原 1545 + 6 新增；PR CI 全量跑 1551/1551）。
+   - 用户端全量离线回归：`cd frontend && npm run build && npm run test:unit -- --run` → **47 文件 / 786 passed / 0 failed**，`vue-tsc --build` + `vite build` 通过。
+   - 管理端全量离线回归：`cd frontend_admin && npm run build && npm run test:unit` → **14 文件 / 131 passed / 0 failed**，`vue-tsc --build` + `vite build` 通过。
+   - 文档终检：`backend/tests/test_closeout_docs.py` 全绿；总票 #107 旗下 T1~T8 全部 8 张票落地收官。
 
 

@@ -163,7 +163,7 @@ def _run_connect_hook(backend: str) -> list[str]:
         def commit(self) -> None:
             executed.append("<commit>")
 
-    database._connect_hook(backend)(_Connection(), None)
+    database._postgresql_on_connect(_Connection(), None)
     return executed
 
 
@@ -177,13 +177,9 @@ def test_connection_setup_is_postgres_only():
 
 
 def test_every_supported_backend_has_a_connect_hook():
-    """白名单里的每个后端都必须有连接级配置钩子。
-
-    往 `SUPPORTED_BACKENDS` 加后端时忘了加钩子，症状是 `build_engine` 抛 `KeyError`，
-    报错看起来像字典写错了而不是配置缺了。
-    """
-    for backend in sorted(database.SUPPORTED_BACKENDS):
-        assert callable(database._connect_hook(backend)), f"{backend} 没有连接级配置钩子"
+    """单 Postgres 后端直挂 `_postgresql_on_connect`，不再套单元素字典分发。"""
+    assert database.SUPPORTED_BACKENDS == frozenset({"postgresql"})
+    assert callable(database._postgresql_on_connect)
 
 
 def test_postgres_connect_hook_commits_the_session_setting():

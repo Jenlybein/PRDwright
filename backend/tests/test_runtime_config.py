@@ -18,25 +18,17 @@ from __future__ import annotations
 
 import pytest
 
-from backend.core import runtime_config as rc
+from backend.services import runtime_config_service as rc
 from backend.core.config import get_settings
 from dbsupport import connect
-from backend.core.secrets import reset_cache as reset_secret_cache
 from conftest import model_providers as ModelProviderRepository, system_config as SystemConfigRepository
+
+
 @pytest.fixture(autouse=True)
-def fresh_config(monkeypatch):
-    """每个用例都从「没有缓存、没有真实 .env 干扰」开始。
-
-    ⚠️ 屏蔽 `.env` 是必须的：本机若配了 `ARK_API_KEY`，「缺密钥」类断言会
-    永远成立（看着绿，其实没验）。这里把路径指到一个不存在的文件。
-    """
-    from backend.core import secrets as secrets_module
-
-    monkeypatch.setattr(secrets_module, "_env_file_path", lambda: __import__("pathlib").Path("/nonexistent/.env"))
-    reset_secret_cache()
+def fresh_config():
+    """每个用例都从无缓存状态开始。"""
     rc.invalidate()
     yield
-    reset_secret_cache()
     rc.invalidate()
 
 
@@ -365,7 +357,7 @@ def test_config_id_never_reaches_provider_defaults(monkeypatch):
     不报错。于是「配了个 128k 的模型却老被拦超顶」这种问题，从错误现场完全看不出
     原因，只能靠这条断言把它钉死在改动的那一刻。
     """
-    from backend.core import model_registry
+    from backend.core import providers as model_registry
 
     seen: list[str] = []
     original = model_registry.resolve_limits
@@ -387,7 +379,7 @@ def test_config_id_never_reaches_provider_defaults(monkeypatch):
 
     ModelProviderRepository.update("ark", {"context_window": 0, "max_output": 0})
     rc.invalidate()
-    from backend.core.model_registry import resolve_limits
+    from backend.core.providers import resolve_limits
 
     spec = rc.get_runtime_config().active_provider
     assert spec is not None

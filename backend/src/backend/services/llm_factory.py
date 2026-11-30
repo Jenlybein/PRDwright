@@ -53,7 +53,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import ConfigDict
 
 from backend.core.providers import ProviderSpec
-from backend.core.runtime_config import get_runtime_config, lookup_provider_key
+from backend.services.runtime_config_service import get_runtime_config, lookup_provider_key
 
 # 默认生成温度：兼顾稳定性与创造力
 DEFAULT_TEMPERATURE = 0.7
@@ -580,33 +580,26 @@ def config_fingerprint(max_tokens: int | None = None) -> tuple[str, str, str, in
     )
 
 
+def build_llm(
+    spec: ProviderSpec,
+    *,
+    temperature: float = DEFAULT_TEMPERATURE,
+    timeout: float | None = None,
+) -> StreamingChatModel:
+    """按给定的 `ProviderSpec` 构造 LLM 实例（公开接缝，供 `get_llm` 与连通性探测共用）。"""
+    api_key = lookup_provider_key(spec)
+    builder = _BUILDERS.get(spec.protocol)
+    if builder is None:
+        raise ValueError(f"不支持的 LLM 协议：{spec.protocol}")
+    return builder(spec, api_key=api_key, temperature=temperature, timeout=timeout)
+
+
 def get_llm(
     model: str | None = None,
     temperature: float = DEFAULT_TEMPERATURE,
     **kwargs: object,
 ) -> StreamingChatModel:
-    """按**当前生效配置**创建 LLM 实例。
-
-    供应商来自 `runtime_config.active_provider`（后台可切换、不用重启），
-    模型默认取该供应商登记的 `default_model`，密钥按其登记的变量名去环境里取。
-
-    每次调用都**新建一个实例、不做缓存**：缓存该由调用方按需做（`document_service`
-    按配置指纹缓存），工厂替它缓存反而会让「改了配置要等很久才生效」。
-
-    Args:
-        model: 覆盖模型名；不传则用该供应商登记的 `default_model`。
-        temperature: 生成温度，默认 0.7。
-        **kwargs: 目前只认 `max_tokens`（审核链路要更小的输出窗口）。
-            ⚠️ 方舟的 `max_tokens` **只能靠实例生效**（`astream(max_tokens=...)` 不生效），
-            所以这里把它折进实例参数，而不是原样传给 `astream`。
-
-    Returns:
-        LangChain 聊天模型实例或方舟封装，统一满足 `StreamingChatModel`。
-
-    Raises:
-        RuntimeError: 没有可用供应商，或所选供应商的密钥未配置。
-        ValueError: 协议没有对应分支（正常被 `providers.Protocol` 拦住）。
-    """
+    """按**当前生效配置**创建 LLM 实例。"""
     config = get_runtime_config()
     spec = config.active_provider
     if spec is None:
@@ -623,17 +616,10 @@ def get_llm(
     if override is not None:
         spec = spec.with_max_tokens(int(override))
 
-    api_key = lookup_provider_key(spec)
-
     # 超时是「每次调用读」，所以取当前配置而不是快照里固化的实例字段；
     # 0 表示沿用各家 SDK 默认值，此时不传该参数。
     timeout = config.settings.llm_timeout or None
-
-    builder = _BUILDERS.get(spec.protocol)
-    if builder is None:
-        raise ValueError(f"不支持的 LLM 协议：{spec.protocol}")
-
-    return builder(spec, api_key=api_key, temperature=temperature, timeout=timeout)
+    return build_llm(spec, temperature=temperature, timeout=timeout)
 
 
 # 按 max_tokens 分槽的全局配置指纹缓存（票 #109：收拢 DocumentService / ConversationService /

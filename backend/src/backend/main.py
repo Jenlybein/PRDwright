@@ -35,8 +35,7 @@ from backend.api.health import router as health_router
 from backend.api.jobs import router as jobs_router
 from backend.api.solutions import router as solutions_router
 from backend.core.config import get_settings
-from backend.core.engine import get_engine, warmup
-from backend.core.runtime_config import get_runtime_config, invalidate
+from backend.core.engine import get_engine, session_scope, warmup
 from backend.core.errors import DEFAULT_STATUS, AppError, ErrorCode, error_payload
 from backend.core.schema import prepare_schema
 from backend.core.logging_setup import (
@@ -44,8 +43,10 @@ from backend.core.logging_setup import (
     install_log_persistence,
     shutdown_log_persistence,
 )
+from backend.repositories.log_repo import LogRepository
 from backend.services import auth_service, jobs
 from backend.services.job_drain import drain_controller
+from backend.services.runtime_config_service import get_runtime_config, invalidate
 from backend.services.skill_registry import ensure_skills
 
 logger = logging.getLogger(__name__)
@@ -98,7 +99,16 @@ async def lifespan(_: FastAPI):
     # 启动这批日志会全部写库失败并降级，而「启动日志恰好没有」正是最影响排障、
     # 又最不容易被察觉的一种丢数据。放在这里还有个附带好处——后面每一步
     # （孤儿回收、技能自检、启动完成）的日志都被留下来。
-    install_log_persistence()
+    # 日志落库回调在装配根注入，保证 `core/logging_setup.py` 不反向依赖 `repositories/`（票 #113）。
+    def _write_log_batch(rows: list[dict]) -> None:
+        with session_scope() as session:
+            LogRepository(session).insert_many(rows)
+
+    def _prune_logs(retention_days: int, max_rows: int) -> None:
+        with session_scope() as session:
+            LogRepository(session).prune(retention_days=retention_days, max_rows=max_rows)
+
+    install_log_persistence(writer=_write_log_batch, pruner=_prune_logs)
     auth_service.ensure_bootstrap()
     # 开发模式下预先备好内置用户，业务数据落归属时才有恒非空的 user_id
     if not settings.auth_enabled:

@@ -27,7 +27,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from backend.core.clock import utc_now_text
 from backend.core.contracts import StreamEvent
 from backend.core.errors import AppError, ErrorCode
-from backend.core.runtime_config import get_runtime_config
+from backend.services.runtime_config_service import get_runtime_config
 from backend.services.doc_skeleton import (
     DocSection,
     extract_headings,

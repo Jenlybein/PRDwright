@@ -35,10 +35,10 @@ from typing import Sequence
 from langchain_core.messages import BaseMessage
 
 from backend.core.config import Settings
-from backend.core.runtime_config import get_runtime_config, resolve_model_limits
 from backend.core.errors import AppError, ErrorCode
-from backend.core.model_registry import input_ceiling
+from backend.core.providers import input_ceiling
 from backend.services.llm_utils import extract_text
+from backend.services.runtime_config_service import get_runtime_config
 
 # 中日韩统一表意文字 + 假名 + 谚文：这些文字的 token 密度远高于拉丁字母，
 # 混在一起按「字符数 / 4」估算会严重低估中文 prompt 的体积。
@@ -217,8 +217,7 @@ def _physical_ceiling(provider: str, model: str) -> int:
     config = get_runtime_config()
     spec = config.active_provider
     if spec is not None and spec.protocol == provider:
-        limits = resolve_model_limits()
-        return max(limits.context_window - limits.max_output, 1_000)
+        return spec.input_ceiling()
     return input_ceiling(provider, model)
 
 

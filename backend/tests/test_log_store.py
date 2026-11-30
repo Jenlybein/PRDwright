@@ -149,7 +149,7 @@ def test_startup_log_is_persisted(log_env):
 
 def test_file_handler_writes_rotating_file(log_env, tmp_path):
     """轮转文件那一路始终要写——它是「落库可关」时唯一的兜底。"""
-    logging_setup.install_log_persistence()
+    logging_setup.install_log_persistence(writer=_insert_many)
     logging.getLogger("test.logger").info("落文件测试")
     logging_setup.shutdown_log_persistence()
 
@@ -160,7 +160,7 @@ def test_file_handler_writes_rotating_file(log_env, tmp_path):
 
 def test_db_row_carries_event_user_and_extra(log_env):
     """落库的行要带上 `event` / `user_id` 两个提升列，其余字段进 `extra_json`。"""
-    logging_setup.install_log_persistence()
+    logging_setup.install_log_persistence(writer=_insert_many)
     logging.getLogger("test.logger").info(
         "落库测试",
         extra={"event": "test.persisted", "user_id": 7, "job_id": "j-1"},
@@ -189,7 +189,7 @@ def test_exception_log_persists_traceback(log_env):
     表现为「出错的日志恰好没入库」——静默丢数据，只在 stderr 留一行痕迹。
     所以这里断言的不是「没崩」，而是 traceback 真的存下来了。
     """
-    logging_setup.install_log_persistence()
+    logging_setup.install_log_persistence(writer=_insert_many)
     try:
         raise RuntimeError("故意炸一下")
     except RuntimeError:
@@ -208,7 +208,7 @@ def test_module_internal_logs_are_not_queued(log_env):
     这条防的是「失败 → 告警 → 告警又等着入库 → 再失败」的死循环。
     """
     handler = logging_setup.LogStoreHandler(
-        capacity=100, batch_size=1000, interval=10.0
+        capacity=100, batch_size=1000, interval=10.0, writer=_insert_many
     )
     root = logging.getLogger()
     root.addHandler(handler)
@@ -227,7 +227,7 @@ def test_queue_full_drops_instead_of_blocking(log_env):
     队列永远填不满，用例就变成了自欺欺人（看着像在测积压，实际一条都没丢）。
     """
     handler = logging_setup.LogStoreHandler(
-        capacity=1, batch_size=1000, interval=10.0
+        capacity=1, batch_size=1000, interval=10.0, writer=_insert_many
     )
     handler._stop.set()  # noqa: SLF001
     handler._thread.join(timeout=2.0)  # noqa: SLF001
@@ -255,7 +255,7 @@ def test_write_failure_degrades_to_warning(log_env, monkeypatch, caplog):
     monkeypatch.setattr(LogRepository, "insert_many", boom)
 
     handler = logging_setup.LogStoreHandler(
-        capacity=10, batch_size=1, interval=0.05
+        capacity=10, batch_size=1, interval=0.05, writer=_insert_many
     )
     try:
         with caplog.at_level(logging.WARNING):
@@ -301,8 +301,8 @@ def test_prune_is_noop_when_under_limits(isolated_db):  # noqa: ARG001
 
 def test_install_is_idempotent(log_env):
     """重复安装不能挂第二个 handler——挂两个就是日志翻倍。"""
-    logging_setup.install_log_persistence()
-    logging_setup.install_log_persistence()
+    logging_setup.install_log_persistence(writer=_insert_many)
+    logging_setup.install_log_persistence(writer=_insert_many)
 
     root = logging.getLogger()
     installed = [

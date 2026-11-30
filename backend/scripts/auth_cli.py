@@ -34,9 +34,11 @@ import argparse
 import getpass
 from datetime import datetime
 
-from backend.core.config import get_settings
-from backend.core.db import init_schema
-from backend.core.migrations import run_migrations
+from sqlalchemy.engine import make_url
+
+from backend.core.database import database_url
+from backend.core.engine import get_engine, session_scope
+from backend.core.schema import prepare_schema
 from backend.repositories.auth_repo import InviteCodeRepository
 from backend.services import auth_service
 
@@ -48,7 +50,8 @@ def _read_password(args: argparse.Namespace, prompt: str) -> str:
 
 def _cmd_list(_: argparse.Namespace) -> int:
     """列出用户与邀请码。"""
-    print(f"数据库：{get_settings().db_file}\n")
+    shown_url = make_url(database_url()).render_as_string(hide_password=True)
+    print(f"数据库：{shown_url}\n")
 
     users = auth_service.list_users()
     print("用户：")
@@ -59,7 +62,8 @@ def _cmd_list(_: argparse.Namespace) -> int:
         role = "管理员" if user.get("is_admin") else "普通用户"
         print(f"  #{user['id']}  {user['username']}  [{state}/{role}]  创建于 {user['created_at']}")
 
-    codes = InviteCodeRepository.list_all()
+    with session_scope() as session:
+        codes = [row.model_dump() for row in InviteCodeRepository(session).list_all()]
     print("\n邀请码：")
     if not codes:
         print("  （暂无邀请码）")
@@ -142,9 +146,10 @@ def _cmd_demote(args: argparse.Namespace) -> int:
 
 def _cmd_invite(args: argparse.Namespace) -> int:
     """发放一个邀请码。"""
-    if InviteCodeRepository.get(args.code) is not None:
-        print(f"失败：邀请码 {args.code} 已存在")
-        return 1
+    with session_scope() as session:
+        if InviteCodeRepository(session).get(args.code) is not None:
+            print(f"失败：邀请码 {args.code} 已存在")
+            return 1
 
     expires_at = None
     if args.expires:
@@ -155,12 +160,13 @@ def _cmd_invite(args: argparse.Namespace) -> int:
             return 1
 
     try:
-        InviteCodeRepository.create(
-            args.code,
-            max_uses=args.max_uses,
-            expires_at=expires_at,
-            note=args.note or "",
-        )
+        with session_scope() as session:
+            InviteCodeRepository(session).create(
+                args.code,
+                max_uses=args.max_uses,
+                expires_at=expires_at,
+                note=args.note or "",
+            )
     except Exception as exc:  # 最常见的是码已存在（主键冲突）
         print(f"失败：{exc}")
         return 1
@@ -211,14 +217,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    """入口。建表（幂等）**并补齐迁移**后分发子命令。
-
-    必须跑迁移：`init_schema` 只建基线表，对已存在的表是空操作，
-    而 `is_admin` 这类后来加的列全靠迁移补。少了这一步，`promote` 在旧库上
-    会直接报 `no such column: is_admin`——报错点离原因很远。
-    """
-    init_schema()
-    run_migrations()
+    """入口。确保 Postgres 结构就绪后分发子命令。"""
+    prepare_schema(get_engine())
     args = build_parser().parse_args()
     return int(args.func(args))
 

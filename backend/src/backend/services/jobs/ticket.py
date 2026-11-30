@@ -24,7 +24,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from sqlmodel import Session
 
-from backend.core import runtime_config as rc
+from backend.services import runtime_config_service as rc
 from backend.core.chat_kinds import CHAT_STAGES, is_valid_stage
 from backend.core.clock import utc_now
 from backend.core.engine import session_scope

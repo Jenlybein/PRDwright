@@ -19,7 +19,7 @@ import asyncio
 
 from fastapi import Response
 
-from backend.core.runtime_config import get_runtime_config
+from backend.services.runtime_config_service import get_runtime_config
 from backend.services import auth_service
 
 

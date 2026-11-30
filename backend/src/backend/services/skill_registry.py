@@ -43,13 +43,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from backend.core.secrets import lookup_env
+from backend.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,11 @@ def skills_root() -> Path:
     `cp .env.example .env` 恰恰是最常见的使用方式，于是模板给了个写了没用的开关。
     `lookup_env` 先看进程环境、再按 mtime 读 `.env`，两条路都通。
     """
-    env_dir = lookup_env(SKILLS_DIR_ENV)
+    env_dir = (
+        os.environ[SKILLS_DIR_ENV]
+        if SKILLS_DIR_ENV in os.environ
+        else get_settings().skills_dir
+    )
     if env_dir:
         return Path(env_dir)
 

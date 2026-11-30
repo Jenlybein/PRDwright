@@ -80,7 +80,7 @@ def pg_client(pg_database, isolated_db, temp_skills_root, monkeypatch):  # noqa:
     """
     from fastapi.testclient import TestClient
 
-    from backend.core import runtime_config
+    from backend.services import runtime_config_service as runtime_config
     from backend.core.config import get_settings
     from backend.core.engine import reset_engine
 
@@ -127,7 +127,7 @@ def pg_client(pg_database, isolated_db, temp_skills_root, monkeypatch):  # noqa:
     """
     from fastapi.testclient import TestClient
 
-    from backend.core import runtime_config
+    from backend.services import runtime_config_service as runtime_config
     from backend.core.config import get_settings
     from backend.core.engine import reset_engine
 

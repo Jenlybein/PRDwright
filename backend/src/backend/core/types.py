@@ -93,11 +93,6 @@ def timestamp_text() -> TypeEngine:
 # ---------------------------------------------------------------------------
 
 
-def _impl(type_: TypeEngine) -> TypeEngine:
-    """剥掉 `Variant` 外壳，拿到实际类型（`long_text()` 曾经返回 Variant）。"""
-    return getattr(type_, "impl", type_)
-
-
 def _indexed_columns(table) -> set[str]:  # noqa: ANN001 - SQLAlchemy Table
     """该表所有「被索引」的列名：索引 + 主键 + 唯一约束。
 
@@ -134,7 +129,7 @@ def assert_metadata_is_portable(metadata) -> None:  # noqa: ANN001 - MetaData
     for table in metadata.tables.values():
         indexed = _indexed_columns(table)
         for col in table.columns:
-            impl = _impl(col.type)
+            impl = col.type
             if not isinstance(impl, String):
                 continue
             length = getattr(impl, "length", None)

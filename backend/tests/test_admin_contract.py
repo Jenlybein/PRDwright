@@ -32,7 +32,7 @@ from backend.core.models import GenerationJob, JobAttempt
 from backend.repositories import generation_job_repo as job_repo
 from backend.repositories.admin_repo import AdminStatsRepository
 from backend.repositories.auth_repo import UserRepository
-from backend.services import admin_config_service, admin_service, auth_service
+from backend.services import runtime_config_service as admin_config_service, admin_service, auth_service
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _ADMIN_SRC = _REPO_ROOT / "frontend_admin" / "src"
@@ -67,7 +67,7 @@ def _extract_ts_object_keys(text: str, const_name: str) -> set[str]:
 def _extract_backend_audit_actions() -> set[str]:
     """用 AST 扫后端 `admin_service` 与 `admin_config_service` 全部审计动作名。"""
     actions: set[str] = set()
-    for filename in ("admin_service.py", "admin_config_service.py"):
+    for filename in ("admin_service.py", "runtime_config_service.py"):
         path = _BACKEND_SRC / "services" / filename
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -325,7 +325,7 @@ def test_admin_account_writes_run_in_single_transaction(isolated_db: Any, monkey
     auth_service.set_admin("tx_admin", True)
     actor = auth_service.get_user(actor.id) or actor
     # 预热热配置快照，排除首次冷读 `system_config`/`model_providers` 对事务计数的干扰
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
 
     rc.get_runtime_config()
 

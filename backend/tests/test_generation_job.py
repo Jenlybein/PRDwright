@@ -67,7 +67,7 @@ def _seed_provider() -> str:
     而这两个字段正是「这次走了哪条配置」的唯一凭据，所以凡是要断言它们的用例
     都得先把配置落下来——这不是用例啰嗦，是真实前提。
     """
-    from backend.core import runtime_config as rc
+    from backend.services import runtime_config_service as rc
     from conftest import model_providers as ModelProviderRepository, system_config as SystemConfigRepository
     provider_id = "cfg_jobtest01"
     ModelProviderRepository.create(

@@ -18,7 +18,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.core import runtime_config as rc
+from backend.services import runtime_config_service as rc
 from backend.core.clock import utc_now, utc_now_text
 from dbsupport import connect, insert_job
 from backend.core.engine import session_scope

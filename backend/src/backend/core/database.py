@@ -42,7 +42,6 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.pool import QueuePool
 
 from backend.core.config import get_settings
-from backend.core.paths import default_db_file
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +71,11 @@ class UnsupportedBackendError(ValueError):
     """
 
 
-# 旧 SQLite 库文件的默认位置（与 `Settings.db_file` 同口径）。只用于**拒绝时**
-# 告诉人「我们看见的是哪一个文件」——它不会被读取，更不会被升级。
+def default_db_file() -> Path:
+    """旧 SQLite 库文件路径（仅用于拒绝启动时点名旧文件，原 `core/paths.py` 已内联）。"""
+    return get_settings().db_file
+
+
 def _legacy_database_hint() -> str:
     """把「我们看到的旧库痕迹」改成一句人能照做的话（没有痕迹时给通用说明）。"""
     settings = get_settings()
@@ -182,16 +184,6 @@ def _postgresql_on_connect(dbapi_connection: Any, _record: Any) -> None:
     dbapi_connection.commit()
 
 
-# 方言 → 连接级配置钩子。只有 Postgres 一条；新增后端要同时改 `SUPPORTED_BACKENDS`、
-# 这里的钩子、`core/dialect.py` 的语句分支与 `migrations/`。
-_CONNECT_HOOKS: dict[str, Any] = {"postgresql": _postgresql_on_connect}
-
-
-def _connect_hook(backend: str) -> Any:
-    """该方言的「连接建立后」钩子（`SUPPORTED_BACKENDS` 里的每个后端都有）。"""
-    return _CONNECT_HOOKS[backend]
-
-
 # ---------------------------------------------------------------------------
 # 引擎
 # ---------------------------------------------------------------------------
@@ -249,7 +241,7 @@ def build_engine(
         pool_recycle=DEFAULT_POOL_RECYCLE,
         **common,
     )
-    event.listen(engine, "connect", _connect_hook(backend))
+    event.listen(engine, "connect", _postgresql_on_connect)
     return engine
 
 

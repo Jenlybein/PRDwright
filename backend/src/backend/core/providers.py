@@ -89,6 +89,50 @@ def new_config_id() -> str:
 
 
 @dataclass(frozen=True)
+class ModelLimits:
+    """一个型号的物理上限（原 `core/model_registry.py`，票 #113 并入本模块）。"""
+
+    context_window: int
+    max_output: int
+
+
+_KNOWN_MODELS: dict[tuple[str, str], ModelLimits] = {
+    ("ark", "doubao-seed-2-1-turbo-260628"): ModelLimits(
+        context_window=256_000, max_output=32_768
+    ),
+}
+
+_PROVIDER_DEFAULTS: dict[str, ModelLimits] = {
+    "ark": ModelLimits(context_window=128_000, max_output=4_096),
+    "anthropic": ModelLimits(context_window=200_000, max_output=8_192),
+    "openai": ModelLimits(context_window=128_000, max_output=16_384),
+    "openai_compatible": ModelLimits(context_window=128_000, max_output=16_384),
+    "google_genai": ModelLimits(context_window=1_000_000, max_output=65_536),
+    "nvidia": ModelLimits(context_window=128_000, max_output=4_096),
+    "huggingface": ModelLimits(context_window=64_000, max_output=4_096),
+}
+
+_FALLBACK = ModelLimits(context_window=32_000, max_output=4_096)
+_MIN_INPUT_CEILING = 1_000
+
+
+def resolve_limits(provider: str, model: str) -> ModelLimits:
+    """按「协议/供应商 + 型号」查物理上限默认值，未登记时回落 `_FALLBACK`。"""
+    key = (provider.strip().lower(), model.strip())
+    known = _KNOWN_MODELS.get(key)
+    if known is not None:
+        return known
+    return _PROVIDER_DEFAULTS.get(key[0], _FALLBACK)
+
+
+def input_ceiling(provider: str, model: str, *, override: int = 0) -> int:
+    """给定协议与型号的物理输入上限（窗口 − 预留输出，恒 ≥ `_MIN_INPUT_CEILING`）。"""
+    limits = resolve_limits(provider, model)
+    window = override if override > 0 else limits.context_window
+    return max(window - limits.max_output, _MIN_INPUT_CEILING)
+
+
+@dataclass(frozen=True)
 class ProviderSpec:
     """一条模型配置的完整解析结果（供构造 LLM 用）。
 
@@ -145,6 +189,20 @@ class ProviderSpec:
             thinking=self.thinking,
             extra=self.extra,
         )
+
+    def limits(self) -> ModelLimits:
+        """本配置的物理上限：优先取后台填写的 `context_window` / `max_output`，否则回落协议默认表。"""
+        base = resolve_limits(self.protocol, self.model)
+        return ModelLimits(
+            context_window=self.context_window or base.context_window,
+            max_output=self.max_output or base.max_output,
+        )
+
+    def input_ceiling(self, *, override: int = 0) -> int:
+        """本配置可用于输入的物理上限（唯一算式，消除三处重复计算，票 #113）。"""
+        lim = self.limits()
+        window = override if override > 0 else lim.context_window
+        return max(window - lim.max_output, _MIN_INPUT_CEILING)
 
     def with_max_tokens(self, max_tokens: int) -> ProviderSpec:
         """换输出上限，返回新 spec。
