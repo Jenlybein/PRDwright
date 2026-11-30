@@ -30,13 +30,10 @@ from backend.core import logging_setup
 from backend.core.config import get_settings
 from dbsupport import connect
 from backend.core.request_context import reset_request_id, set_request_id
-from backend.services import (
-    document_service,
-    job_service,
-    job_runtime,
-    llm_factory,
-)
-from backend.services.job_ticket import start_registered_job
+from backend.services import document_service, llm_factory
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.ticket import start_registered_job
 from fakes import ScriptedLLM
 from ticket_support import build_and_register
 
@@ -67,16 +64,6 @@ def no_real_llm(monkeypatch):
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
     yield
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """用例前后清空进程内运行时，避免串扰。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
 
 
 def _rows() -> list[dict]:

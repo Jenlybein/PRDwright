@@ -28,12 +28,9 @@ from backend.api.deps import acting_user
 from backend.api.sse import sse_response
 from backend.core.chat_kinds import CHAT_STAGES, is_valid_stage
 from backend.core.errors import AppError, ErrorCode
-from backend.services import job_inputs, job_service, job_ticket, quota_service
+from backend.services import jobs, quota_service
 from backend.services.auth_service import User
 from backend.services.job_drain import drain_controller
-from backend.services.job_fingerprint import compute_input_fingerprint
-from backend.services.job_product_kind import _ensure_product_kind
-from backend.services.job_stream import parse_usage
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -85,7 +82,7 @@ def _validate_payload(payload: schemas.JobCreateRequest) -> None:
         # `auto_clarify` 不解析上游（要改的正文与清单随请求体来），因此它的 `doc_kind`
         # 只能在这里把关——但**文案仍由 `_ensure_product_kind` 出**，与另外三个动作
         # 同一句，不在这里另写一份。
-        _ensure_product_kind(payload.doc_kind, action="AI 自行澄清")
+        jobs.ensure_product_kind(payload.doc_kind, action="AI 自行澄清")
         # 没有清单就没有可拍板的东西，跑一次只会把正文原样吐回来（还烧一次 token）
         if not payload.pending_items:
             raise AppError(ErrorCode.INVALID_REQUEST, "auto_clarify 需要提供待确认清单（pending_items）")
@@ -151,7 +148,7 @@ def _build_request(payload: schemas.JobCreateRequest) -> dict[str, Any]:
 
 def _to_status(row: dict[str, Any]) -> schemas.JobStatus:
     """把 DB 行（含未对外暴露的列）收敛成 `JobStatus`（不含 draft_content）。"""
-    usage = parse_usage(row.get("usage"))
+    usage = jobs.parse_usage(row.get("usage"))
     # 「有内容可用但不完整」有两个来源（票 #85）：任务行那一列是收尾时定格的结论；
     # `usage.partial` 是章节级占位的旧口径（历史行与在途快照里只有它）。
     # 两处取「或」：只要有一处说「不完整」，界面就不该把它当完整交付。
@@ -213,40 +210,16 @@ async def create_job(
     # `kind=chat` 不受配额管（对话是生成的前置，限了连「为什么被拒」都问不了）。
     quota_service.check(user, payload.kind)
 
-    # 输入一律由服务端按方案取（spec #51 / 契约 C-R3）：在**建任务之前**解析一次。
-    # 放在这里而不是开流时，是为了让「缺方案 / 缺材料」成为一次货真价实的 400——
-    # 而不是「任务建起来了、随后在流里失败」（那会在任务列表里留一条失败记录）。
-    # 解析结果随任务单定格，派发时合进运行时请求参数，落库的 `request_params`
-    # 仍然只记「调用方发了什么」。
-    resolved = job_inputs.resolve_runtime_inputs(
-        payload.kind, user.id, payload.solution_id, payload.doc_kind
-    )
-
-    fingerprint = None
-    if payload.kind == "prd":
-        # 指纹与真正喂给模型的需求同源：都取自刚刚解析出来的那一份
-        fingerprint = compute_input_fingerprint(job_inputs.prd_requirement_text(resolved))
-
-    # 摊平参数只算一次，并且**只交给造单这一个入口**：单①把请求参数、配置/供应商
-    # 快照与技能包身份一次定格成不可变数据，登记产出单②，派发只认单②。旧形状把同一份
-    # 可变 dict 同时递给 `create_job` 与 `dispatch`（chat 还会原地改写它），从此不再发生。
-    request = _build_request(payload)
-    ticket = job_ticket.build_job_ticket(
+    # 全部提交步骤（上游解析 → 指纹 → 造单 → 登记/去重 → 抢占派发）收口为单一入口，
+    # 直接返回 `(job_id, status)`，不再多做一次 `get_job()` 查库（票 #112 / T7）。
+    submitted = jobs.submit_job(
         owner_id=user.id,
         solution_id=payload.solution_id,
         kind=payload.kind,
-        request=request,
-        resolved_inputs=resolved,
-        input_fingerprint=fingerprint,
+        request=_build_request(payload),
+        doc_kind=payload.doc_kind,
     )
-    registered = job_ticket.register_job_ticket(ticket)
-    job_ticket.start_registered_job(registered)
-    # 初始状态取库里那一行的事实，而不是写死 `running`（票 #84）：单进程里抢占就发生在
-    # 起协程之前，正常是新任务 → 执行中；但抢不到执行权（别的执行者已经领走 / 复用了
-    # 一条正在等待重试的任务）时它就是排队中。对外只给七个状态值之一，不猜。
-    row = job_service.get_job(user.id, registered.job_id)
-    initial_status = str((row or {}).get("status") or "pending")
-    return schemas.JobCreated(job_id=registered.job_id, status=initial_status)
+    return schemas.JobCreated(job_id=submitted.job_id, status=submitted.status)
 
 
 @router.get("", response_model=schemas.JobListResponse, summary="列出我的生成任务")
@@ -262,7 +235,7 @@ async def list_jobs(
     `?solution_id=..&kind=..&status=running` 仍能找到那个还在跑的任务并重连。
     响应不含 `draft_content`（轻量），正文只从 stream 的 snapshot 取。
     """
-    rows = job_service.list_jobs(user.id, solution_id=solution_id, kind=kind, status=status)
+    rows = jobs.list_jobs(user.id, solution_id=solution_id, kind=kind, status=status)
     return schemas.JobListResponse(jobs=[_to_status(row) for row in rows])
 
 
@@ -272,7 +245,7 @@ async def get_job(
     user: User = Depends(acting_user),
 ) -> schemas.JobStatus:
     """读取任务状态；不存在或非本人返回 404。响应不含 `draft_content`。"""
-    row = job_service.get_job(user.id, job_id)
+    row = jobs.get_job(user.id, job_id)
     if row is None:
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, _NOT_FOUND_DETAIL)
     return _to_status(row)
@@ -302,9 +275,9 @@ async def cancel_job(
 
     越权与不存在仍然 404（与其它任务接口同一口径）。
     """
-    if job_service.get_job(user.id, job_id) is None:
+    if jobs.get_job(user.id, job_id) is None:
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, _NOT_FOUND_DETAIL)
-    cancelled = job_service.cancel_job(user.id, job_id)
+    cancelled = jobs.cancel_job(user.id, job_id)
     return schemas.JobCancelResponse(ok=True, cancelled=cancelled)
 
 
@@ -329,7 +302,7 @@ async def stream_job(
     两个续读入口等价：查询参数 `cursor`（前端用这个，游标来自事件 `data.cursor`）与
     SSE 规范的 `Last-Event-ID` 头（给标准 SSE 客户端留的）。两者都带时以查询参数为准。
     """
-    if job_service.get_job(user.id, job_id) is None:
+    if jobs.get_job(user.id, job_id) is None:
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, _NOT_FOUND_DETAIL)
     resume = cursor
     if resume is None and last_event_id:
@@ -340,4 +313,4 @@ async def stream_job(
             raise AppError(ErrorCode.INVALID_REQUEST, "Last-Event-ID 不是合法的游标") from None
         if resume < 0:
             raise AppError(ErrorCode.INVALID_REQUEST, "Last-Event-ID 不是合法的游标")
-    return sse_response(job_service.open_stream(user.id, job_id, cursor=resume))
+    return sse_response(jobs.open_stream(user.id, job_id, cursor=resume))

@@ -25,12 +25,9 @@ from conftest import register, users
 
 from backend.core.engine import session_scope
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import (
-    document_service,
-    job_runtime,
-    llm_factory,
-)
-from backend.services.job_stream import job_bus
+from backend.services import document_service, llm_factory
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
 from fakes import ScriptedLLM
 
 # ---------------------------------------------------------------------------
@@ -47,18 +44,6 @@ def no_real_llm(monkeypatch):
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
     yield
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """清空进程内运行时与任务集合，避免用例互相污染。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
 
 
 def _fake_service(monkeypatch, llm: ScriptedLLM) -> None:

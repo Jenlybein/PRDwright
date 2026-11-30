@@ -27,7 +27,8 @@ import logging
 import pytest
 from conftest import job_claim, job_create, job_get, register, users
 
-from backend.services import job_service, job_state
+from backend.services import jobs as job_service
+from backend.services.jobs import state as job_state
 
 CANCEL_MESSAGE = "用户停止了生成"
 

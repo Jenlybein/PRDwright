@@ -38,7 +38,9 @@ from backend.core.clock import utc_now
 from backend.core.errors import ErrorCode
 from backend.repositories.generation_job_repo import GenerationJobRepository
 from backend.core.engine import session_scope
-from backend.services import job_claimer, job_recovery, job_state
+from backend.services.jobs import claimer as job_claimer
+from backend.services.jobs import recovery as job_recovery
+from backend.services.jobs import state as job_state
 from ticket_support import build_and_register, first_snapshot_event
 
 # 租约时长（`job_claimer.DEFAULT_LEASE_SECONDS`）：用例只借它算「过期时刻」。

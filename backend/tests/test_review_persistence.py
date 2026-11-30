@@ -23,12 +23,9 @@ import pytest
 from conftest import login, register
 from langchain_core.messages import AIMessageChunk, BaseMessage
 
-from backend.services import (
-    document_service,
-    job_runtime,
-    llm_factory,
-)
-from backend.services.job_stream import job_bus
+from backend.services import document_service, llm_factory
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
 
 # 审核 / 改写人设提示词里的特征词：用它区分三类模型调用（与 `test_document_review.py` 同口径）
 _REVIEW_MARKER = "技术文档评审员"
@@ -48,16 +45,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """每个用例前后清空进程内运行时、任务集合与总线订阅（走公开的重置口）。"""
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 # ---------------------------------------------------------------------------

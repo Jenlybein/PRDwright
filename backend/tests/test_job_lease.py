@@ -39,7 +39,8 @@ from backend.core.contracts import StreamEvent
 from backend.core.engine import session, session_scope
 from backend.repositories.generation_job_repo import GenerationJobRepository
 from backend.repositories.job_attempt_repo import JobAttemptRepository
-from backend.services import job_claimer, job_state
+from backend.services.jobs import claimer as job_claimer
+from backend.services.jobs import state as job_state
 from backend.services.stream_reply import astream_text
 from ticket_support import run_ticket_async
 
@@ -509,7 +510,7 @@ def test_job_stops_and_writes_nothing_when_the_lease_is_lost_mid_run(
        （那是交接时真实发生的结论，不是这一支晚到的写入）；
     3. 留一条 `job.lease_lost`，说明「是我失去资格了，不是上游出错」。
     """
-    from backend.services import job_stream
+    from backend.services.jobs import stream as job_stream
 
     monkeypatch.setattr(job_stream, "POLL_SECONDS", 0.02)
     llm = ScriptedLLM(["第一段", "第二段"])
@@ -648,7 +649,7 @@ def test_second_dispatch_of_a_claimed_job_never_starts_a_second_executor(alice):
         )
         assert blocked is not None
         # 本进程派发：抢占改到 0 行 → 不派发
-        from backend.services.job_ticket import start_registered_job
+        from backend.services.jobs.ticket import start_registered_job
 
         start_registered_job(registered)
         await asyncio.sleep(0.05)
@@ -664,7 +665,7 @@ def test_second_dispatch_of_a_claimed_job_never_starts_a_second_executor(alice):
 
 
 def _runtime_ids() -> set[int]:
-    """当前进程里在途任务的 id（经公开动作 `job_service.running_runtimes` 取）。"""
-    from backend.services import job_service
+    """当前进程里在途任务的 id（经公开动作 `jobs.in_flight` 取抽象句柄）。"""
+    from backend.services import jobs as job_service
 
-    return {runtime.job_id for runtime in job_service.running_runtimes()}
+    return {handle.job_id for handle in job_service.in_flight()}

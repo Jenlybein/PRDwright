@@ -31,7 +31,8 @@ from backend.repositories.job_attempt_repo import (
     OUTCOME_FAILED,
     JobAttemptRepository,
 )
-from backend.services import document_store, job_service, solution_service
+from backend.services import document_store, solution_service
+from backend.services import jobs as job_service
 from ticket_support import run_ticket_events, run_ticket_in_flight
 
 # 版本冲突时给用户看的那句话：后端写进 error_message / 409 的 detail，前端原样展示。
@@ -431,7 +432,7 @@ def test_ledger_failure_keeps_the_closeout_but_loses_only_the_ledger_row(alice, 
     def _boom(*args, **kwargs):  # noqa: ANN002, ANN003
         raise RuntimeError("账本写不进去")
 
-    monkeypatch.setattr("backend.services.job_state.JobAttemptRepository.append", _boom)
+    monkeypatch.setattr("backend.services.jobs.state.JobAttemptRepository.append", _boom)
 
     solution_id = _create_solution_via_service(alice)
     registered, events = run_ticket_events(

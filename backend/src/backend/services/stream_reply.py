@@ -37,7 +37,7 @@ from backend.core.contracts import StreamEvent
 from backend.core.errors import AppError, ErrorCode
 from backend.core.runtime_config import get_runtime_config
 from backend.core.request_context import current_request_id
-from backend.services import job_claimer
+from backend.services import jobs
 from backend.services.llm_factory import StreamingChatModel
 from backend.services.llm_meter import current_meter
 from backend.services.llm_utils import extract_text
@@ -243,7 +243,7 @@ async def _astream_chunks(
         OutputTruncatedError: 模型输出因达到 token 上限被截断（**仅在未给
             `on_finish_reason` 时**）。
     """
-    job_claimer.renew_before_action()
+    jobs.renew_before_action()
     _check_budget(messages)
     meter = current_meter()
     settings = get_runtime_config().settings

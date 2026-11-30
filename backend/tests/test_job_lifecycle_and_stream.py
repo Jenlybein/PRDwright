@@ -33,8 +33,11 @@ from backend.repositories.generation_job_repo import (
     STATUS_CANCELLING,
     STATUS_RUNNING,
 )
-from backend.services import admin_service, job_service, job_state, job_stream
-from backend.services.job_ticket import start_registered_job
+from backend.services import admin_service
+from backend.services import jobs as job_service
+from backend.services.jobs import state as job_state
+from backend.services.jobs import stream as job_stream
+from backend.services.jobs.ticket import start_registered_job
 from ticket_support import build_and_register
 
 _SERVICES_DIR = Path(__file__).resolve().parents[1] / "src" / "backend" / "services"
@@ -53,8 +56,10 @@ def alice(client: Any) -> int:
 
 
 def _runtime_of(job_id: int) -> Any:
-    """经公开 `job_service.running_runtimes()` 定位在途任务运行时。"""
-    for rt in job_service.running_runtimes():
+    """经包内 `runner._running_runtimes()` 定位在途任务运行时（白盒状态机回归）。"""
+    from backend.services.jobs import runner
+
+    for rt in runner._running_runtimes():  # noqa: SLF001 - 白盒回归
         if rt.job_id == job_id:
             return rt
     return None

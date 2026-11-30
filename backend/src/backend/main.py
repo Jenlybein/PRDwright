@@ -44,7 +44,7 @@ from backend.core.logging_setup import (
     install_log_persistence,
     shutdown_log_persistence,
 )
-from backend.services import auth_service, job_scheduler, job_service
+from backend.services import auth_service, jobs
 from backend.services.job_drain import drain_controller
 from backend.services.skill_registry import ensure_skills
 
@@ -104,7 +104,7 @@ async def lifespan(_: FastAPI):
     if not settings.auth_enabled:
         auth_service.ensure_dev_user()
     # 收上次进程残留的 running 生成任务：内存运行时已随进程消失，DB 里不可能还有真在跑的
-    job_service.reap_orphans()
+    jobs.reap_orphans()
     # 技能资产自检：扫一遍 skills 根目录，把「元数据读不动 / 必需资源缺失 /
     # 同一产物被多个技能包声明」三类问题一次报出来。默认只告警（本地调试缺 skills
     # 也能起服务），设 PRDWRIGHT_SKILLS_STRICT=true 后存在问题即中止启动——部署态用。
@@ -159,12 +159,12 @@ async def lifespan(_: FastAPI):
     # 它是**单进程**的（`_RUNTIMES` / `JobBus` 都在进程内，单 worker 是部署硬约束），
     # 且只补漏——新建任务仍走「登记后立刻抢占派发」，交互延迟不经过任何周期。
     # 开关在 `job_scheduler_enabled`：生产默认开，**测试默认关**（见 tests/conftest.py）。
-    scheduler = job_scheduler.start(current)
+    scheduler = jobs.start_scheduler(current)
     yield
 
     # 关闭阶段第一步就停循环：排空要等的是「已经开始的任务」，不该再有新一轮领取
     # 把新任务塞进来。`stop()` 会 cancel + await，确认三个周期任务真的退出。
-    await job_scheduler.stop(scheduler)
+    await jobs.stop_scheduler(scheduler)
     # 关闭阶段的兜底排空：正常路径上信号已经排空过，这里再调一次是空转，所以先用
     # 「还有没有在途任务」挡一道——没有就不必为每个用例/每次重启的关闭流程都留一行
     # 「开始排空」的告警。有的话（Windows 没信号、uvicorn 自己的收尾、应用被直接关掉），

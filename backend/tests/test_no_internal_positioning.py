@@ -1,22 +1,10 @@
-"""守卫：生成任务用例只跨「造单 → 登记 → 派发 → 订阅」主接缝断言（票 #39）。
+"""守卫：生成任务用例只跨「造单 → 登记 → 派发 → 订阅」主接缝断言（票 #39 / #112 升级）。
 
-为什么值得一条用例
-------------------
-内部摆位用例把断言架在「运行时长什么样、收尾函数怎么调、登记表怎么摆」上：
-内部实现一重排，用例就得跟着改，而用户可见行为其实没变。归位之后必须有一道
-报警点，否则新用例又会慢慢把零件名抄回来——`ruff` 管不到这种耦合，`pytest`
-既有 1000+ 条用例也不会红。
-
-用 AST 找**真实调用 / 下标**，不做纯文本 grep：用例名里带 `_write_document`、
-docstring 里提到 `_RUNTIMES`、夹具里的 `_RUNTIMES.clear()` 与「空登记表」断言
-都不属于摆位，不该被误判。
-
-允许保留的两类写法（都不是摆位）：
-- 夹具清理：`_RUNTIMES.clear()` / `_TASKS.clear()` / `_RUNTIMES.pop(...)`；
-- 「没有任务被派发」的空登记表断言：`_RUNTIMES == {}`。
-
-旧入口已随票 #40 删除，不设兼容期；本守卫只管「用例不摆内部状态」，
-主接缝覆盖由 `test_cleanup_dead_code.py` 的覆盖守卫兜底。
+用 AST 找**真实调用 / 属性访问 / 下标**，不做纯文本 grep：
+- 禁止调用内部零件（`JobRuntime` / `_finalize` / `_apply_event` / `_snapshot_event` 等）；
+- 禁止访问进程内运行时登记表与保活集合（`_RUNTIMES` / `_TASKS`）：票 #112 已由
+  `conftest.py` 统一 autouse `jobs.reset_for_tests()` 接管清理，空状态请改用
+  公开句柄 `jobs.in_flight() == []`。
 """
 
 from __future__ import annotations
@@ -40,8 +28,8 @@ _FORBIDDEN_CALLS = frozenset(
     }
 )
 
-# 进程内运行时登记表：读 / 写下标都算探内部。
-_FORBIDDEN_REGISTRY = "_RUNTIMES"
+# 进程内运行时登记表与保活集合：任何属性访问或下标都算穿透内部实现（票 #112 升级）。
+_FORBIDDEN_REGISTRIES = frozenset({"_RUNTIMES", "_TASKS"})
 
 
 def _called_name(node: ast.AST) -> str | None:
@@ -54,7 +42,7 @@ def _called_name(node: ast.AST) -> str | None:
 
 
 def _violations(path: Path) -> list[str]:
-    """扫一份测试文件，返回所有内部摆位的行号与说明。"""
+    """扫一份测试文件，返回所有内部摆位与登记表穿透的行号与说明。"""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     found: list[str] = []
     for node in ast.walk(tree):
@@ -64,8 +52,10 @@ def _violations(path: Path) -> list[str]:
                 found.append(f"{path.name}:{node.lineno} 直调内部零件 {name}(")
         elif isinstance(node, ast.Subscript):
             name = _called_name(node.value)
-            if name == _FORBIDDEN_REGISTRY:
+            if name in _FORBIDDEN_REGISTRIES:
                 found.append(f"{path.name}:{node.lineno} 探内部登记表 {name}[...]")
+        elif isinstance(node, ast.Attribute) and node.attr in _FORBIDDEN_REGISTRIES:
+            found.append(f"{path.name}:{node.lineno} 访问内部登记表 .{node.attr}")
     return found
 
 

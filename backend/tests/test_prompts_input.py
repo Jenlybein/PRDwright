@@ -135,7 +135,7 @@ def test_job_takes_the_optional_input_from_the_saved_solution(client):
     这一条守的仍是「用户贴了但模型没看到」——只是材料的上游换成了服务端：
     请求体里不再有 `api_docs_content`，它必须能从方案行上被解析出来并真的进提示词。
     """
-    from backend.services import job_inputs
+    from backend.services.jobs import inputs as job_inputs
 
     register(client)
     created = client.post(

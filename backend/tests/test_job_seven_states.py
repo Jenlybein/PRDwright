@@ -59,7 +59,10 @@ from backend.repositories.generation_job_repo import (
     TERMINAL_STATUSES,
     GenerationJobRepository,
 )
-from backend.services import job_claimer, job_recovery, job_service, job_state
+from backend.services.jobs import claimer as job_claimer
+from backend.services.jobs import recovery as job_recovery
+from backend.services import jobs as job_service
+from backend.services.jobs import state as job_state
 
 # 取消请求落进 `error_message` 的那句话（用户按停止）。文案由调用方给，不随状态变。
 USER_CANCEL_MESSAGE = "用户停止了生成"
@@ -502,7 +505,8 @@ def test_admin_state_branches_do_not_guess_status_from_error_codes():
         / "src"
         / "backend"
         / "services"
-        / "job_service_impl.py"
+        / "jobs"
+        / "runner.py"
     ).read_text(encoding="utf-8")
     assert "ABORT_CODES" not in service_impl, "取消/顶替不再是错误码，订阅侧按状态判"
 
@@ -518,7 +522,8 @@ def test_state_machine_module_has_no_status_carrying_error_codes():
         / "src"
         / "backend"
         / "services"
-        / "job_state.py"
+        / "jobs"
+        / "state.py"
     ).read_text(encoding="utf-8")
     tree = ast.parse(job_state_source)
     assigned = {

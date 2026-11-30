@@ -17,30 +17,14 @@ from backend.core.engine import session_scope
 from backend.repositories.chat_turn_repo import ChatTurnRepository
 from backend.repositories.job_attempt_repo import JobAttemptRepository
 from backend.repositories.solution_repo import SolutionRepository
-from backend.services import (
-    auth_service,
-    doc_skeleton,
-    document_service,
-    document_store,
-    job_stream,
-    job_inputs,
-    job_runtime,
-    job_service,
-    job_ticket,
-    llm_factory,
-    prd_skill,
-)
+from backend.services import auth_service, doc_skeleton, document_service, document_store, llm_factory, prd_skill
+from backend.services.jobs import stream as job_stream
+from backend.services.jobs import inputs as job_inputs
+from backend.services.jobs import runtime as job_runtime
+from backend.services import jobs as job_service
+from backend.services.jobs import ticket as job_ticket
 from backend.services.llm_meter import RunMeter, use_meter
 from backend.services.stream_reply import astream_text
-
-
-@pytest.fixture(autouse=True)
-def _clean_job_state() -> Any:
-    job_runtime.reset_for_tests()
-    job_stream.job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_stream.job_bus.reset_for_tests()
 
 
 def _create_user(username: str) -> int:

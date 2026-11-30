@@ -48,7 +48,7 @@ from backend.repositories.generation_job_repo import (
 )
 from backend.repositories.log_repo import LogRepository
 from backend.repositories.quota_repo import QuotaRepository
-from backend.services import auth_service, export_service, job_service, job_state, quota_service
+from backend.services import auth_service, export_service, jobs, quota_service
 from backend.services.auth_service import User
 
 logger = logging.getLogger(__name__)
@@ -471,10 +471,9 @@ def delete_user(actor: User, user_id: int) -> None:
             actor, target_id, bool(target.is_admin), users, "删除"
         )
         username = target.username
-        cancelled = job_state.transition(
-            job_state.JobEvent.REQUEST_CANCEL,
-            job_state.owner_scope(target_id),
-            error_message="账号已删除，任务已取消",
+        cancelled_rows = jobs.cancel_for_user(
+            target_id,
+            message="账号已删除，任务已取消",
             session=session,
         )
         users.delete(target_id)
@@ -484,7 +483,7 @@ def delete_user(actor: User, user_id: int) -> None:
         actor,
         "user.delete",
         target=username,
-        detail=f"账号及其数据已删除；取消在飞任务 {cancelled.rows} 个，清理登录失败记录 {cleared} 条",
+        detail=f"账号及其数据已删除；取消在飞任务 {cancelled_rows} 个，清理登录失败记录 {cleared} 条",
     )
 
 
@@ -763,7 +762,7 @@ def cancel_job_as_admin(actor: User, job_id: int) -> bool:
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, "该任务不存在", status_code=404)
 
     owner_id = int(admin_job.job.owner_id)
-    changed = job_service.cancel_job(
+    changed = jobs.cancel_job(
         owner_id, job_id, message="管理员手动停止了任务", force=True
     )
     if changed:
@@ -788,7 +787,7 @@ def cancel_stuck_jobs(actor: User) -> int:
 
     cancelled = 0
     for item in stuck:
-        if job_service.cancel_job(
+        if jobs.cancel_job(
             int(item.job.owner_id),
             int(item.job.id or 0),
             message="管理员清理卡死任务",

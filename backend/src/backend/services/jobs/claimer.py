@@ -77,10 +77,10 @@ from backend.repositories.generation_job_repo import (
     STATUS_CANCELLING,
     GenerationJobRepository,
 )
-from backend.services import job_state
+from backend.services.jobs import state as job_state
 
 if TYPE_CHECKING:
-    from backend.services.job_runtime import JobRuntime
+    from backend.services.jobs.runtime import JobRuntime
 
 logger = logging.getLogger(__name__)
 

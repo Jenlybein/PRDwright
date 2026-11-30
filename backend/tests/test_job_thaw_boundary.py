@@ -26,14 +26,10 @@ from dbsupport import connect
 
 from backend.core.engine import session_scope
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import (
-    conversation_service,
-    document_service,
-    job_service,
-    job_runtime,
-    llm_factory,
-)
-from backend.services.job_stream import job_bus
+from backend.services import conversation_service, document_service, llm_factory
+from backend.services import jobs as job_service
+from backend.services.jobs import runtime as job_runtime
+from backend.services.jobs.stream import job_bus
 from fakes import ScriptedLLM
 
 
@@ -54,18 +50,6 @@ def alice(client):
     """注册 alice 并返回其 id（顺带保证 DB 已初始化）。"""
     register(client)
     return _alice_id()
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """清空进程内运行时、任务集合与总线订阅，避免用例互相污染。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    job_bus._subscribers.clear()  # noqa: SLF001
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +87,7 @@ def _use_chat_llm(monkeypatch, pieces: list[str]) -> None:
 
 def _three_steps(owner_id: int, request: dict[str, Any], **kwargs: Any):
     """走公开三步：造单① → 登记单② → 派发 → 订阅到结束。"""
-    from backend.services import job_ticket
+    from backend.services.jobs import ticket as job_ticket
 
     async def scenario():
         draft = job_ticket.build_job_ticket(

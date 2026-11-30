@@ -23,22 +23,14 @@ import pytest
 from conftest import job_create, job_get, job_claim, register, users
 
 from backend.core.contracts import StreamEvent
-from backend.services import document_store, job_runtime, job_service
-from backend.services.job_stream import job_bus
+from backend.services import document_store
+from backend.services.jobs import runtime as job_runtime
+from backend.services import jobs as job_service
+from backend.services.jobs.stream import job_bus
 from ticket_support import build_and_register, start_registered_job
 
 _TERMINAL = ("succeeded", "failed", "superseded", "cancelled")
 _SETTLE_TIMEOUT_SECONDS = 10.0
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """每个用例前后清空进程内运行时与总线订阅（走公开的重置口）。"""
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 def _alice_id() -> int:

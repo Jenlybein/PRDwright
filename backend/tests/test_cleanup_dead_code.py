@@ -29,7 +29,7 @@ import pytest
 # (模块, 类名或 None, 已删除的符号名)。类名非空表示该符号是类方法。
 _REMOVED_SYMBOLS = [
     # A6：被 `delete_solution_and_cancel_jobs` 内联重写覆盖的取消函数
-    ("backend.services.job_service", None, "cancel_for_solution"),
+    ("backend.services.jobs", None, "cancel_for_solution"),
     # A7：10 个全仓零提及的符号
     ("backend.core.chat_kinds", None, "normalize_stage"),
     ("backend.core.chat_kinds", None, "is_valid_role"),
@@ -41,36 +41,33 @@ _REMOVED_SYMBOLS = [
     ("backend.repositories.chat_session_repo", "ChatSessionRepository", "clear_for_solution"),
     ("backend.repositories.chat_turn_repo", "ChatTurnRepository", "has_turns"),
     ("backend.core.schema", None, "_PLACEHOLDER_URL"),
-    # #35：`job_service` 顶部再导出块里全仓零调用的 10 个内部名字。
-    # 本体仍在各自拆出模块内部使用，这里只拦「不许以 `job_service.X` 的形式回来」。
-    ("backend.services.job_service", None, "_build_derived_from"),
-    ("backend.services.job_service", None, "_document_kind"),
-    ("backend.services.job_service", None, "_regenerates_whole_document"),
-    ("backend.services.job_service", None, "_SectionLive"),
-    ("backend.services.job_service", None, "_FLUSH_BYTES"),
-    ("backend.services.job_service", None, "_FLUSH_INTERVAL_SECONDS"),
-    ("backend.services.job_service", None, "_finalized_text"),
-    ("backend.services.job_service", None, "_live_len"),
-    ("backend.services.job_service", None, "_elapsed_ms_from_row"),
-    ("backend.services.job_service", None, "_load_pending_items"),
+    # #35 / #112：生成任务公开面不许回流的内部名字
+    ("backend.services.jobs", None, "_build_derived_from"),
+    ("backend.services.jobs", None, "_document_kind"),
+    ("backend.services.jobs", None, "_regenerates_whole_document"),
+    ("backend.services.jobs", None, "_SectionLive"),
+    ("backend.services.jobs", None, "_FLUSH_BYTES"),
+    ("backend.services.jobs", None, "_FLUSH_INTERVAL_SECONDS"),
+    ("backend.services.jobs", None, "_finalized_text"),
+    ("backend.services.jobs", None, "_live_len"),
+    ("backend.services.jobs", None, "_elapsed_ms_from_row"),
+    ("backend.services.jobs", None, "_load_pending_items"),
 ]
 
-# #40：删旧入口与整块再导出后，`job_service` 公开面不再有这些名字。
-# 判据同 A6/A7：`assert not hasattr`，名字回来就红。主文件正文仍以裸名自用的
-# 实现细节住在内部模块里，包内互引不算泄漏；`parse_usage` / `JobRuntime` 各归其位。
+# #40 / #112：生成任务物理内部包公开面 `backend.services.jobs` 不再暴露这些旧入口与内部实现。
 _JOB_SERVICE_REMOVED_SYMBOLS = [
-    # 旧入口（#37/#38/#39 迁移完毕后删除，不设兼容期）及其独占私有函数
     "create_job",
     "dispatch",
     "_create_chat_job",
-    # 再导出块（#35 删 10 行后剩 15 行，#40 整块删空）
     "_finalize",
     "_write_chat_turn",
     "_write_document",
     "_target_product_kind",
+    "_ensure_product_kind",
     "_RUNTIMES",
     "_TASKS",
     "JobRuntime",
+    "running_runtimes",
     "_apply_event",
     "_draft",
     "_maybe_flush",
@@ -78,8 +75,6 @@ _JOB_SERVICE_REMOVED_SYMBOLS = [
     "_summary_data",
     "_db_snapshot_event",
     "_snapshot_event",
-    "parse_usage",
-    # 主文件自身的私有实现：对外不可见，包内互引走内部模块
     "_immutable_projection",
     "_mark_superseded",
     "_build_event_stream",
@@ -89,24 +84,42 @@ _JOB_SERVICE_REMOVED_SYMBOLS = [
 ]
 
 _REMOVED_SYMBOLS += [
-    ("backend.services.job_service", None, symbol)
+    ("backend.services.jobs", None, symbol)
     for symbol in _JOB_SERVICE_REMOVED_SYMBOLS
 ]
 
-# 包入口实测只露的 9 个正常动作（#5 主文件自身的 11 个删掉 `create_job` /
-# `dispatch` 后的余下部分）；#36 新三步与 #37 等待在途各自住在
-# `job_ticket` / `job_wait` 的公开面上，不硬凑规格里的「11 个」。
+# 票 #112：物理内部包 `backend.services.jobs.__all__` 的真实公开面。
 _JOB_SERVICE_PUBLIC_ACTIONS = frozenset(
     {
-        "reap_orphans",
+        "EventStreamSource",
+        "InFlightHandle",
+        "JobTicket",
+        "RegisteredJobTicket",
+        "SubmittedJob",
+        "WaitOutcome",
+        "active_scheduler",
+        "build_job_ticket",
         "cancel_for_user",
-        "cancel_job",
-        "list_jobs",
-        "get_job",
-        "open_stream",
-        "delete_solution_and_cancel_jobs",
         "cancel_in_flight",
-        "running_runtimes",
+        "cancel_job",
+        "delete_solution_and_cancel_jobs",
+        "ensure_product_kind",
+        "get_job",
+        "in_flight",
+        "list_jobs",
+        "open_stream",
+        "parse_usage",
+        "reap_orphans",
+        "register_job_ticket",
+        "renew_before_action",
+        "reset_for_tests",
+        "start_registered_job",
+        "start_scheduler",
+        "stop_scheduler",
+        "submit_job",
+        "thaw_object",
+        "wait_for_in_flight",
+        "with_registered_identity",
     }
 )
 
@@ -128,12 +141,8 @@ def test_dead_symbol_stays_deleted(module_name: str, class_name: str | None, sym
 
 
 def test_job_service_public_surface_exposes_only_actions() -> None:
-    """`from backend.services import job_service` 只能取到有限个正常动作。
-
-    公开面不许夹带内部私有名：实现住在同目录的内部模块里，包外一律看不见。
-    这条与上面的 `assert not hasattr` 互补——那条按名字点名，这条按形状兜底。
-    """
-    module = importlib.import_module("backend.services.job_service")
+    """`from backend.services import jobs` 只能取到公开动作与句柄，不泄漏私有名或 `JobRuntime`。"""
+    module = importlib.import_module("backend.services.jobs")
     assert set(getattr(module, "__all__", ())) == _JOB_SERVICE_PUBLIC_ACTIONS
     leaked = sorted(
         name
@@ -142,7 +151,7 @@ def test_job_service_public_surface_exposes_only_actions() -> None:
     )
     assert leaked == [], f"公开面泄漏了内部私有名：{leaked}"
     for name in _JOB_SERVICE_PUBLIC_ACTIONS:
-        assert callable(getattr(module, name)), f"公开动作 {name} 不可调用"
+        assert hasattr(module, name), f"公开符号 {name} 缺失"
 
 
 # 旧的非任务直连通道（#61 退役 4 条文档生成路由，#109 退役 2 条对话流路由）。
@@ -213,25 +222,35 @@ def _external_python_files() -> list[Path]:
     return [path for path in paths if path.exists()]
 
 
-def test_external_callers_do_not_cross_job_service_interface() -> None:
-    """包外调用方不得从 `job_service` 取内部名 / 旧入口 / 再导出名。
+def _jobs_module_aliases(tree: ast.AST) -> set[str]:
+    """收集本模块中指向 `backend.services.jobs` 的本地绑定名（如 `jobs` / `job_service`）。"""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "backend.services":
+            for alias in node.names:
+                if alias.name == "jobs":
+                    aliases.add(alias.asname or alias.name)
+    return aliases
 
-    用 AST 找真实的 `job_service.X` 属性访问：注释与 docstring 里提到旧名不算越界，
-    夹具清理改从 `job_runtime` 这类「真正所属处」引用也不算越过公开面。
-    """
+
+def test_external_callers_do_not_cross_job_service_interface() -> None:
+    """包外调用方不得从 `backend.services.jobs` 取公开面之外的内部名。"""
     violations: list[str] = []
     for path in _external_python_files():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        aliases = _jobs_module_aliases(tree)
+        if not aliases:
+            continue
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Attribute)
                 and isinstance(node.value, ast.Name)
-                and node.value.id == "job_service"
+                and node.value.id in aliases
                 and node.attr not in _JOB_SERVICE_PUBLIC_ACTIONS
             ):
-                violations.append(f"{path.name}:{node.lineno} job_service.{node.attr}")
+                violations.append(f"{path.name}:{node.lineno} {node.value.id}.{node.attr}")
     assert violations == [], (
-        "以下调用方越过了 `job_service` 公开面（私有名请从真正所属的内部模块引用）：\n"
+        "以下调用方越过了 `backend.services.jobs` 公开面：\n"
         + "\n".join(violations)
     )
 

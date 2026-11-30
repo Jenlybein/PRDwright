@@ -24,9 +24,10 @@ from conftest import register, users
 from langchain_core.messages import AIMessageChunk, BaseMessage
 
 from backend.api.schemas import StreamEvent
-from backend.services import document_store, job_runtime
+from backend.services import document_store
+from backend.services.jobs import runtime as job_runtime
 from backend.services.document_service import DocumentService
-from backend.services.job_stream import job_bus
+from backend.services.jobs.stream import job_bus
 
 # 审核人设（`DOC_REVIEW_SYSTEM_PROMPT`）里的特征词：用它区分「审核调用」
 REVIEW_MARKER = "技术文档评审员"
@@ -125,15 +126,6 @@ def _assert_no_section_attribution(events: list[StreamEvent]) -> None:
     for event in events:
         assert "section_id" not in event.data, f"{event.type} 事件仍带 section_id"
         assert "index" not in event.data, f"{event.type} 事件仍带 index"
-
-
-@pytest.fixture(autouse=True)
-def _clean_job_state():
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 def test_prd_generation_is_one_whole_document_write() -> None:

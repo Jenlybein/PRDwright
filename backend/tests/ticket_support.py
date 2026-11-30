@@ -24,8 +24,8 @@ import inspect
 from typing import Any, Callable
 
 from backend.core.contracts import StreamEvent
-from backend.services import job_service
-from backend.services.job_ticket import (
+from backend.services import jobs as job_service
+from backend.services.jobs import (
     RegisteredJobTicket,
     build_job_ticket,
     register_job_ticket,

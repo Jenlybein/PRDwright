@@ -33,15 +33,10 @@ from langchain_core.messages import AIMessageChunk, BaseMessage
 
 from backend.core.contracts import RunSummary
 from backend.core.models import GenerationJob
-from backend.services import (
-    document_review,
-    document_service,
-    document_store,
-    job_runtime,
-    llm_factory,
-)
+from backend.services import document_review, document_service, document_store, llm_factory
+from backend.services.jobs import runtime as job_runtime
 from backend.services.document_service import DocumentService
-from backend.services.job_stream import job_bus
+from backend.services.jobs.stream import job_bus
 
 # 两类调用靠系统提示词区分（口径与 `test_review_job.py` / `test_prd_whole_stream.py` 一致）
 _REVIEW_MARKER = "技术文档评审员"
@@ -126,15 +121,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 class PoolLLM:

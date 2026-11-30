@@ -25,7 +25,8 @@ from dbsupport import connect
 from backend.core.engine import session_scope
 from backend.repositories.account_repo import AccountDataRepository
 from backend.repositories.chat_turn_repo import ChatTurnRepository
-from backend.services import auth_service, document_store, job_service
+from backend.services import auth_service, document_store
+from backend.services import jobs as job_service
 
 
 @pytest.fixture(autouse=True)

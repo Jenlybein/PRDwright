@@ -32,16 +32,10 @@ import pytest
 from conftest import register
 from langchain_core.messages import AIMessageChunk, BaseMessage
 
-from backend.services import (
-    document_service,
-    document_store,
-    job_runtime,
-    llm_factory,
-    prompts,
-    review_defects,
-)
+from backend.services import document_service, document_store, llm_factory, prompts, review_defects
+from backend.services.jobs import runtime as job_runtime
 from backend.services.document_review import DocumentReviewResult
-from backend.services.job_stream import job_bus
+from backend.services.jobs.stream import job_bus
 
 # 两套审核人设的系统提示词特征词（与 `test_review_fix` / `test_review_job` 同口径）
 _DOC_REVIEW_MARKER = "技术文档评审员"
@@ -100,15 +94,6 @@ def no_real_llm(monkeypatch):
         raise AssertionError("测试不应触网调用真实 LLM")
 
     monkeypatch.setattr(llm_factory, "get_llm", _boom)
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
-    yield
-    job_runtime.reset_for_tests()
-    job_bus.reset_for_tests()
 
 
 class FakeLLM:

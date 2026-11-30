@@ -15,7 +15,7 @@ from backend.core.contracts import DOCUMENT_KINDS
 from backend.core.errors import AppError, ErrorCode
 
 
-def _ensure_product_kind(value: str | None, *, action: str) -> str:
+def ensure_product_kind(value: str | None, *, action: str) -> str:
     """校验「对哪一份产物做事」的取值，不合法即 400。
 
     为什么收成一处：`review` / `review_fix` / `clarify` 三条动作链都要在**建任务那一刻**
@@ -43,7 +43,7 @@ def _ensure_product_kind(value: str | None, *, action: str) -> str:
     )
 
 
-def _target_product_kind(kind: str, request: dict[str, Any]) -> str | None:
+def target_product_kind(kind: str, request: dict[str, Any]) -> str | None:
     """任务要**产出/改写/审核**的是哪一份产物；无法确定时返回 `None`。
 
     - `prd` / `api_docs` / `prompts`：整篇生成，种类本身就是产物类型。

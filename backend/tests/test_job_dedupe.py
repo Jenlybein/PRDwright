@@ -30,7 +30,11 @@ from fakes import ScriptedLLM
 
 from backend.core import clock
 from backend.core.contracts import StreamEvent
-from backend.services import document_service, llm_factory, job_dedupe, job_runtime, job_service, job_ticket
+from backend.services import document_service, llm_factory
+from backend.services.jobs import ticket as job_dedupe
+from backend.services.jobs import runtime as job_runtime
+from backend.services import jobs as job_service
+from backend.services.jobs import ticket as job_ticket
 
 # 等待后台任务收尾的上限：正常在毫秒级完成，留足余量以免慢机器上偶发失败。
 _SETTLE_TIMEOUT_SECONDS = 10.0
@@ -53,16 +57,6 @@ def alice(client):
     """注册 alice 并返回其 id（顺带保证 DB 已初始化）。"""
     register(client)
     return _alice_id()
-
-
-@pytest.fixture(autouse=True)
-def clean_job_state():
-    """清空进程内运行时、任务集合与总线订阅，避免用例互相污染。"""
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
-    yield
-    job_runtime._RUNTIMES.clear()  # noqa: SLF001
-    job_runtime._TASKS.clear()  # noqa: SLF001
 
 
 def _row_count() -> int:
@@ -363,7 +357,7 @@ def test_two_identical_http_submissions_share_one_running_job(client, monkeypatc
     assert first.status_code == 201, first.text
     job_id = int(first.json()["job_id"])
     # 生成已经起跑（卡在闸门上），占住一个在途运行时
-    assert [runtime.job_id for runtime in job_service.running_runtimes()] == [job_id]
+    assert [handle.job_id for handle in job_service.in_flight()] == [job_id]
 
     second = client.post("/api/jobs", json=payload)
     assert second.status_code == 201, second.text
@@ -371,7 +365,7 @@ def test_two_identical_http_submissions_share_one_running_job(client, monkeypatc
     assert second.json()["status"] == "running"
     # 不新建、不重复派发：库里只有一条，在途仍只有那一条
     assert _row_count() == 1
-    assert [runtime.job_id for runtime in job_service.running_runtimes()] == [job_id]
+    assert [handle.job_id for handle in job_service.in_flight()] == [job_id]
 
     gate.set()
     _wait_status(client, job_id, "succeeded")

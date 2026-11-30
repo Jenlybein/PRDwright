@@ -33,12 +33,12 @@ from backend.core.errors import ErrorCode
 from backend.core.request_context import current_request_id
 from backend.repositories.generation_job_repo import ACTIVE_STATUSES, GenerationJobRepository
 from backend.repositories.job_event_repo import DEFAULT_PAGE, JobEventRepository
-from backend.services import job_state
-from backend.services.job_product_kind import _target_product_kind
+from backend.services.jobs import state as job_state
+from backend.services.jobs.product_kind import target_product_kind
 
 if TYPE_CHECKING:
     from backend.core.models import JobEvent
-    from backend.services.job_runtime import JobRuntime
+    from backend.services.jobs.runtime import JobRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -500,7 +500,7 @@ def snapshot_from_runtime(runtime: JobRuntime) -> StreamEvent:
     return _build_snapshot(
         job_id=runtime.job_id,
         kind=runtime.kind,
-        doc_kind=_target_product_kind(runtime.kind, runtime.request),
+        doc_kind=target_product_kind(runtime.kind, runtime.request),
         status=runtime.status,
         phase=runtime.phase,
         finalized=finalized_text(runtime),

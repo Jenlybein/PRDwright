@@ -39,7 +39,7 @@ from backend.services.document_review import (
     stream_review_and_rewrite,
     stream_review_only,
 )
-from backend.services.job_product_kind import _ensure_product_kind
+from backend.services import jobs
 from backend.services.llm_factory import StreamingChatModel, get_cached_llm
 from backend.services.pending_items import format_pending_items, render_spec
 from backend.services.prd_skill import format_conversation, format_requirements_text
@@ -453,7 +453,7 @@ class DocumentService:
         solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """重新审核一份已有文档：只产结论，不产正文。"""
-        doc_kind = _ensure_product_kind(doc_kind, action="重新审核")
+        doc_kind = jobs.ensure_product_kind(doc_kind, action="重新审核")
         sol_ctx = solution_context or build_solution_context(
             summary=summary,
             requirements=requirements,
@@ -527,7 +527,7 @@ class DocumentService:
         solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """按审核结论修复一份已有文档并重审（委托至 `document_review.stream_fix_and_rereview`）。"""
-        doc_kind = _ensure_product_kind(doc_kind, action="按结论修复")
+        doc_kind = jobs.ensure_product_kind(doc_kind, action="按结论修复")
         sol_ctx = solution_context or build_solution_context(
             summary=summary,
             requirements=requirements,

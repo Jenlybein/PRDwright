@@ -21,7 +21,7 @@ from backend.core.chat_kinds import CHAT_STAGES, is_valid_stage
 from backend.core.engine import session_scope
 from backend.core.errors import AppError, ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository, to_display_turn
-from backend.services import job_service, solution_service
+from backend.services import jobs, solution_service
 from backend.services.auth_service import User
 
 router = APIRouter(prefix="/api/solutions", tags=["solutions"])
@@ -209,6 +209,6 @@ async def delete_solution(
     而它已经依赖 `solution_service`——反过来 import 会成环。路由层因此只剩一次调用：
     分两次调（先删后取消）曾留下过「方案已删、取消没跑成」的孤儿任务。
     """
-    if not job_service.delete_solution_and_cancel_jobs(user.id, solution_id):
+    if not jobs.delete_solution_and_cancel_jobs(user.id, solution_id):
         raise AppError(ErrorCode.SOLUTION_NOT_FOUND, _NOT_FOUND_DETAIL)
     return schemas.SolutionDeleteResponse(ok=True)
