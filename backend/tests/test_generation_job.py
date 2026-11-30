@@ -270,6 +270,7 @@ def test_stream_starts_with_snapshot_and_parts_reassemble_into_reply(client, ali
             "calls",
             "failed_calls",
             "prompt_tokens",
+            "cached_input_tokens",
             "completion_tokens",
             "duration_ms",
         }

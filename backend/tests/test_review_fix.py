@@ -98,15 +98,16 @@ class FakeLLM:
         return pool[min(calls - 1, len(pool) - 1)]
 
     async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
-        system = str(messages[0].content)
-        reviewing = _DOC_REVIEW_MARKER in system or _PRD_REVIEW_MARKER in system
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        prompt = "\n\n".join(str(msg.content) for msg in messages[1:])
+        reviewing = _DOC_REVIEW_MARKER in role_text or _PRD_REVIEW_MARKER in role_text
         if reviewing:
             self.reviewer_calls += 1
-            self.reviewer_prompts.append(str(messages[-1].content))
+            self.reviewer_prompts.append(prompt)
             reply = self._pick(self._reviewers, self.reviewer_calls)
         else:
             self.writer_calls += 1
-            self.writer_prompts.append(str(messages[-1].content))
+            self.writer_prompts.append(prompt)
             reply = self._pick(self._writers, self.writer_calls)
 
         # 让出一点真实时间：「建任务 → 订阅」之间任务必须仍在跑，

@@ -839,13 +839,33 @@ def reap_orphans() -> None:
 # ----------------------------------------------------------------------------
 
 
+def _request_solution_context(kind: str, request: dict[str, Any]) -> Any:
+    """从任务请求里拼出方案级共享前缀上下文（#105 / ADR 0005）。"""
+    from backend.services.document_products import build_solution_context
+
+    target = _target_product_kind(kind, request) or "prd"
+    return build_solution_context(
+        summary=request.get("summary"),
+        requirements=request.get("requirements", "") or "",
+        product_name=request.get("product_name", "") or "",
+        history=request.get("history") or None,
+        clarify_history=request.get("clarify_history") or None,
+        clarify_threads=request.get("clarify_threads") or None,
+        prd_content=request.get("prd_content", "") or "",
+        api_docs_content=request.get("api_docs_content", "") or "",
+        doc_kind=target,
+    )
+
+
 def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[StreamEvent]:
     """按任务类型复用 `document_service` 的模块级流式入口，返回 `StreamEvent` 流。
 
-    这里只做「任务类型 → 现有生成入口」的映射，生成逻辑（提示词、分章节、审核、
-    截断检测）全部在 `document_service` / `stream_reply` 里，
-    本模块一行不改。
+    这里只做「任务类型 → 现有生成入口」的映射，生成逻辑（提示词、审核、
+    截断检测）全部在 `document_service` / `stream_reply` 里。
     """
+    if kind == "chat":
+        return _chat_event_stream(request)
+    sol_ctx = _request_solution_context(kind, request)
     if kind == "prd":
         return document_service.generate_prd_from_summary_stream(
             summary=request.get("summary"),
@@ -854,12 +874,14 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             history=request.get("history") or None,
             # 快捷流程显式传 False（只撰写、不审不改）；`None` 时由服务层取配置
             review_enabled=request.get("review_enabled"),
+            solution_context=sol_ctx,
         )
     if kind == "api_docs":
         return document_service.generate_api_docs_stream(
             prd_content=request.get("prd_content", "") or "",
             # 快捷流程显式传 False：整篇一遍过，不审也不改
             review_enabled=request.get("review_enabled"),
+            solution_context=sol_ctx,
         )
     if kind == "prompts":
         return document_service.generate_prompts_stream(
@@ -868,6 +890,7 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             api_docs_content=request.get("api_docs_content", "") or "",
             # 与接口文档同口径：快捷流程一遍过
             review_enabled=request.get("review_enabled"),
+            solution_context=sol_ctx,
         )
     if kind == "optimize":
         return document_service.optimize_document_stream(
@@ -875,12 +898,14 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             instruction=request.get("instruction", "") or "",
             # 目标产物决定注入哪一套产出规范；与回执报的技能包用同一份判断
             doc_kind=_target_product_kind(kind, request) or "",
+            solution_context=sol_ctx,
         )
     if kind == "clarify":
         return document_service.apply_clarification_stream(
             document=request.get("document", "") or "",
             history=request.get("history") or None,
             doc_kind=_target_product_kind(kind, request) or "",
+            solution_context=sol_ctx,
         )
     if kind == "auto_clarify":
         return document_service.auto_clarify_stream(
@@ -888,10 +913,9 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             # 清单是**结构化数据**：提示词怎么用它由后端决定，前端不参与措辞
             pending_items=request.get("pending_items") or [],
             doc_kind=_target_product_kind(kind, request) or "",
+            solution_context=sol_ctx,
         )
     if kind == "review":
-        # 只审不改：被审的正文与它比对的上游材料都在 `run_job` 开流前由服务端解析好
-        # （`job_inputs.resolve_runtime_inputs`），这里只按目标产物分派。
         return document_service.review_document_stream(
             doc_kind=_target_product_kind(kind, request) or "",
             document=request.get("document", "") or "",
@@ -901,12 +925,10 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             requirements=request.get("requirements", "") or "",
             product_name=request.get("product_name", "") or "",
             history=request.get("history") or None,
-            # 当前版本的待确认清单：重审六类全开，清单整份注入（ADR 0003）
             pending_items=request.get("pending_items") or [],
+            solution_context=sol_ctx,
         )
     if kind == "review_fix":
-        # 按结论修复：被修的正文、那条结论与上游材料同样由服务端解析（`_fix_inputs`）。
-        # 上游对 PRD 是两条澄清线程、对其余两份是上游全文（ADR 0002 的上下文窗口）。
         return document_service.fix_document_stream(
             doc_kind=_target_product_kind(kind, request) or "",
             document=request.get("document", "") or "",
@@ -918,11 +940,9 @@ def _build_event_stream(kind: str, request: dict[str, Any]) -> AsyncIterator[Str
             product_name=request.get("product_name", "") or "",
             history=request.get("history") or None,
             clarify_history=request.get("clarify_history") or None,
-            # 当前版本的待确认清单：修复提示词里摆出「已经登记过哪些」（ADR 0003）
             pending_items=request.get("pending_items") or [],
+            solution_context=sol_ctx,
         )
-    if kind == "chat":
-        return _chat_event_stream(request)
     raise ValueError(f"未知的生成任务类型：{kind}")
 
 

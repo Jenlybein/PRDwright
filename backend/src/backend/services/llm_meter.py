@@ -80,6 +80,7 @@ class RunMeter:
         self._total_calls = 0
         self._prompt_tokens = 0
         self._completion_tokens = 0
+        self._cached_input_tokens = 0
         # 失败调用单独计数：重试机制的废弃尝试也得看得见（见 `record_failed`）
         self._failed_calls = 0
 
@@ -124,6 +125,7 @@ class RunMeter:
         *,
         input_tokens: int,
         output_tokens: int,
+        cached_input_tokens: int = 0,
         duration_ms: int,
         failed: bool,
     ) -> None:
@@ -143,14 +145,24 @@ class RunMeter:
             self._failed_calls += 1
             return
 
+        cached = max(0, int(cached_input_tokens or 0))
         usage.calls += 1
         usage.prompt_tokens += input_tokens
         usage.completion_tokens += output_tokens
+        usage.cached_input_tokens += cached
         self._total_calls += 1
         self._prompt_tokens += input_tokens
         self._completion_tokens += output_tokens
+        self._cached_input_tokens += cached
 
-    def record(self, *, input_tokens: int = 0, output_tokens: int = 0, duration_ms: int = 0) -> None:
+    def record(
+        self,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+        duration_ms: int = 0,
+    ) -> None:
         """记一次**拿到结果**的模型调用（含「结果被截断」——那也照烧 token）。
 
         上游没给用量（部分供应商的流式集成默认不回吐）时传 0 即可：这一次调用
@@ -160,6 +172,7 @@ class RunMeter:
             self.current_step(),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
             duration_ms=duration_ms,
             failed=False,
         )
@@ -198,6 +211,7 @@ class RunMeter:
             "failed_calls": self._failed_calls,
             "prompt_tokens": self._prompt_tokens,
             "completion_tokens": self._completion_tokens,
+            "cached_input_tokens": self._cached_input_tokens,
             "steps": [step.model_dump() for step in self._steps.values()],
             # 技能注册表在 v3.1 统一后填充，当前恒为空
             "injected_skills": [],

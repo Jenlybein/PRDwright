@@ -105,6 +105,7 @@ def _finish_payload(
         pending_items=runtime.pending_items,
         prompt_tokens=int(summary.get("prompt_tokens") or 0),
         completion_tokens=int(summary.get("completion_tokens") or 0),
+        cached_input_tokens=int(summary.get("cached_input_tokens") or 0),
         # 账本要回答「跑了多久」：与 `usage.duration_ms` 同源，一次算好两处用。
         duration_ms=int(summary.get("duration_ms") or 0),
         # 「有内容可用但不完整」（票 #85）：与终态同一条语句落库，界面的两个问题
@@ -185,6 +186,16 @@ def _closeout_once(
                     raise _ReviewGateFailure(gate)
             else:
                 _write_document(runtime, summary, session=session)
+                # 整篇生成成功收尾同事务归档该文档的澄清线程（#105 / ADR 0005）：
+                # 对话页隐藏旧问答，但库里保留并继续供后续撰写与审核作为事实来源。
+                if runtime.kind in DOCUMENT_KINDS and runtime.solution_id is not None:
+                    from backend.services.document_products import product_spec
+
+                    ChatTurnRepository(session).archive_thread(
+                        runtime.owner_id,
+                        runtime.solution_id,
+                        product_spec(runtime.kind).clarify_stage,
+                    )
         elif status == STATUS_CANCELLED:
             # 取消 / 用户停止：文档任务把已经写出来的正文落成一版部分完成（#85），
             # 一个字都没写出来时不落版本。
@@ -705,7 +716,10 @@ def _build_derived_from(
 
     `session` 是收尾事务：锚点读的是与写入同一个快照里的上游版本。
     """
-    if kind not in ("api_docs", "prompts") or runtime.solution_id is None:
+    from backend.services.document_products import PRODUCT_SPECS
+
+    spec = PRODUCT_SPECS.get(kind)  # type: ignore[arg-type]
+    if spec is None or not spec.upstream_kinds or runtime.solution_id is None:
         return None
     prd = document_store.current_version_meta(
         runtime.owner_id, runtime.solution_id, "prd", session=session
@@ -713,7 +727,10 @@ def _build_derived_from(
     if not prd:
         return None
     derived: dict[str, Any] = {"prd": prd}
-    if kind == "prompts" and (runtime.request.get("api_docs_content") or "").strip():
+    if (
+        "api_docs" in spec.upstream_kinds
+        and (runtime.request.get("api_docs_content") or "").strip()
+    ):
         api = document_store.current_version_meta(
             runtime.owner_id, runtime.solution_id, "api_docs", session=session
         )

@@ -46,7 +46,16 @@ from backend.core.contracts import StreamEvent
 from backend.core.errors import AppError, ErrorCode
 from backend.core.runtime_config import get_runtime_config
 from backend.services.doc_outline import outline_events
-from backend.services.doc_skeleton import extract_headings, skeletonize
+from backend.services.doc_skeleton import extract_headings
+from backend.services.document_products import (
+    PRODUCT_SPECS,
+    SKILL_KEY_LABELS,
+    SolutionContext,
+    build_shared_prefix_messages,
+    build_solution_context,
+    load_product_skills,
+    product_spec,
+)
 from backend.services.job_product_kind import _ensure_product_kind
 from backend.services.llm_factory import StreamingChatModel, config_fingerprint, get_llm
 from backend.services.llm_utils import extract_json_object
@@ -67,10 +76,8 @@ from backend.services.pending_items import (
 )
 from backend.services.prd_skill import (
     NO_CONVERSATION_PLACEHOLDER,
-    build_prd_system_prompt,
     format_conversation,
     format_requirements_text,
-    load_prd_skill_artifacts,
 )
 from backend.services.prompts import (
     API_DOCS_GENERATION_PROMPT,
@@ -101,33 +108,21 @@ logger = logging.getLogger(__name__)
 # 顶到上下文窗口上（长文档的正文比它的上游材料还长），而衔接只需要「上一句写到哪」。
 CONTINUATION_TAIL_CHARS = 1200
 
-# 产物种类 → （SSE 事件里的 `doc_type`, 阶段文案里的展示名）。
-#
-# 这三个值描述的是**同一份产物**，必须自洽：生成链路的事件字段、审核 / 修复的阶段文案、
-# 结论归属都从这里取，别处不再手写这三元组。写错一处的症状不是报错，而是「事件里说
-# 接口文档、结论记到了提示词上」这种同物异名。
-_PRODUCT_IDENTITIES: dict[str, tuple[str, str]] = {
-    "prd": ("prd", "PRD"),
-    "api_docs": ("api_doc", "接口文档"),
-    "prompts": ("prompts", "提示词套件"),
-}
-
-
 def _product_identity(doc_kind: str) -> tuple[str, str]:
-    """取某份产物的事件 `doc_type` 与展示名（见 `_PRODUCT_IDENTITIES`）。"""
-    return _PRODUCT_IDENTITIES[doc_kind]
+    """取某份产物的事件 `doc_type` 与展示名（统一查文档规格登记表，#105）。"""
+    spec = product_spec(doc_kind)
+    return spec.doc_type, spec.label
 
 
 @dataclass(frozen=True, slots=True)
 class _PrdPrompt:
-    """一份 PRD 整篇生成所需的提示词与配套信息。
+    """一份 PRD 整篇生成所需的提示词与配套信息。"""
 
-    与接口文档 / 提示词套件只在「提示词来自哪个技能包」上不同：三份产物的事件形状、
-    审核口径与改写路径完全共用，因此这里只装「这一份产物自己的材料」。
-    """
-
-    # 组装好的 `[SystemMessage, HumanMessage]`
+    # 组装好的三段式共享前缀消息 `[部署级 System, 方案级 Human, 本次任务 Human]`
     messages: list[BaseMessage]
+    writing_rules: str
+    structure: tuple[str, ...]
+    artifacts: dict[str, str] | None = None
     # 写作规范（审核 / 修复要按它核对；技能包缺失时为空串 = 降级）
     writing_rules: str
     # 大纲骨架：模板的一级章节。抽不出时为空元组（大纲随之降级，不发明结构）
@@ -283,73 +278,18 @@ def _merge_summary(original: dict[str, Any], candidate: dict[str, Any]) -> dict[
     return result
 
 
-# 改写既有文档（optimize / clarify）时注入哪些技能资源才算「产出规范」。
-#
-# 这份白名单本身就是取舍的落点：**不整包注入**。例如 PRD 的 `prd_template` 是给「从零生成」
-# 用的骨架，里面带 `{{字段名}}` 占位符；把它塞进「改写既有文档」的提示词里，只会诱导模型
-# 重新渲染一遍占位符，反而破坏原文。字段契约同理——改写不需要它。
-_REWRITE_REFERENCE_KEYS: dict[str, tuple[str, ...]] = {
-    "prd": ("writing_rules",),
-    "api_docs": ("api_specs",),
-    "prompts": ("prompts_guide",),
-}
-
-# 资源语义键 → 中文小标题（纯展示；没登记过的键直接用原文键名）
-_SKILL_KEY_LABELS: dict[str, str] = {
-    "writing_rules": "写作规范",
-    "prd_template": "PRD 模板",
-    "field_schema": "输入字段契约",
-    "api_specs": "团队接口规范",
-    "prompts_guide": "提示词套件产出要求",
-}
-
-
 def review_enabled_for_whole_document(value: bool | None) -> bool:
-    """三份整篇类产物本次是否跑「审一次 → 必要时改写一次」（PRD 也是整篇了）。
-
-    与 PRD 的逐章审核共用一个请求字段 `review_enabled`，但**默认口径不同**：
-    `None` 在这里视为**开启**——这两份产物没有独立的配置开关，历史行为就是审，
-    只有快捷流程会在请求体里显式传 `False`（快捷流程不审不改）。
-
-    写成「只有 `False` 才是关」而不是「只有 `True` 才是开」：未知/缺省值一律保持
-    原有行为，别因为一个前端漏传字段就悄悄改变产出的质量口径。
-    """
+    """三份整篇类产物本次是否跑「审一次 → 必要时改写一次」。"""
     return value is not False
 
 
-def _prd_review_upstream(requirements_text: str, conversation: str) -> str:
-    """PRD 审核侧的上游材料：**完整需求**（摘要 / 自由文本）+ 需求澄清线程。
-
-    为什么不骨架化：骨架器是为 Markdown 正文设计的，遇到代码块只留围栏首行、块体
-    整块丢；而结构化摘要整篇就是一个 ```json 块，压完只剩「```json」——审核的
-    「唯一事实来源」会变成空壳，正文里任何具体内容都会被判成编造。
-    对话线程同理：有一半拍板细节只在对话里，生成时带着它，审核也必须看得见。
-    """
-    parts: list[str] = []
-    if requirements_text.strip():
-        parts.append(f"## 需求输入\n\n{requirements_text}")
-    text = (conversation or "").strip()
-    if text and text != NO_CONVERSATION_PLACEHOLDER:
-        parts.append(f"## 需求澄清对话\n\n{text}")
-    return "\n\n".join(parts) or "（未提供需求输入，仅依据正文与写作规范核对）"
-
-
 def format_rewrite_reference(kind: str) -> str:
-    """按目标产物取「改写时要对齐的规范」文本（整段注入）。
-
-    技能包不在位或资源缺失时返回一句**显式**的降级说明，而不是空串：提示词里什么都不写，
-    模型会以为「没有规范要守」，而实际约定是被悄悄丢掉了——这类静默降级正是要避免的。
-
-    Args:
-        kind: 目标产物类型（`prd` / `api_docs` / `prompts`）。空串或未知取值一律降级。
-
-    Returns:
-        可直接拼进提示词的段落文本。
-    """
-    keys = _REWRITE_REFERENCE_KEYS.get(kind, ())
+    """按目标产物取「改写时要对齐的规范」文本（白名单统一取自文档规格登记表，#105）。"""
+    spec = PRODUCT_SPECS.get(kind)  # type: ignore[arg-type]
+    keys = spec.rewrite_reference_keys if spec is not None else ()
     artifacts = (load_skill_artifacts(kind) or {}) if keys else {}
     blocks = [
-        f"### {_SKILL_KEY_LABELS.get(key, key)}\n\n{artifacts[key]}"
+        f"### {SKILL_KEY_LABELS.get(key, key)}\n\n{artifacts[key]}"
         for key in keys
         if artifacts.get(key)
     ]
@@ -612,24 +552,19 @@ class DocumentService:
         requirements: str,
         history: list[dict[str, Any]] | None = None,
         review_enabled: bool | None = None,
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """根据需求澄清结果与对话记录生成 PRD。
-
-        与 `generate_prd_from_summary_stream` 是同一条整篇路径的两个入口形态：
-        这里吃「已经格式化好的需求文本」，那边吃结构化摘要或自由文本。
-
-        Args:
-            requirements: 需求澄清结果（问卷答案整理成的文本）。
-            history: 补充对话记录（`{role, content}` 列表），可为空。
-            review_enabled: 本次是否跑「整篇审一次 → 有问题改写一次」；`None` 视为开启。
-
-        Yields:
-            `StreamEvent`，`done` 事件的 `data` 带完整 `reply`（PRD 正文）。
-        """
+        """根据需求澄清结果与对话记录生成 PRD。"""
+        sol_ctx = solution_context or build_solution_context(
+            requirements=requirements,
+            history=history,
+            doc_kind="prd",
+        )
         async for event in self._generate_prd_events(
             requirements_text=requirements,
             conversation=format_conversation(history or []),
             review_enabled=review_enabled,
+            solution_context=sol_ctx,
         ):
             yield event
 
@@ -640,84 +575,66 @@ class DocumentService:
         product_name: str = "",
         history: list[dict[str, Any]] | None = None,
         review_enabled: bool | None = None,
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """根据**结构化需求摘要**或**自由文本需求**生成整篇 PRD。
-
-        票 #92 起 PRD 与接口文档 / 提示词套件**共用同一条生成路径**：大纲 → 整篇撰写
-        → 整篇审核 → 必要时整篇改写一次。分章节链路（逐章撰写 / 逐章审核 / 逐章改写）
-        已退役——它的事件形状（`chunk` 带 `section_id`、`part` 按章追加）与另两份不一致，
-        前端因此要维护第二套看板。
-
-        因为入参是「需求本身」而不是「某次会话」，这条链路可被任意入口复用：
-        完整流程（传 `summary`）、PRD 快捷入口（传 `requirements` + `product_name`）
-        共用同一份契约与同一套写作规范。
-
-        Args:
-            summary: 结构化需求摘要（与 field-schema.json 对齐）；给出时优先使用。
-            requirements: 自由文本需求；仅在 `summary` 为空时使用。
-            product_name: 产品名称，仅用于 PRD 文档头；摘要里已有名称时以摘要为准。
-            history: 补充对话记录（`{role, content}` 列表），可为空。
-            review_enabled: 本次是否跑「整篇审一次 → 有问题改写一次」。`None`（默认）
-                视为开启；快捷流程显式传 `False`，一遍过（与另两份同口径）。
-
-        Yields:
-            `StreamEvent`：大纲 `stage(outlining)` → `stage(writing)` → 若干 `chunk`
-            → 审核 / 改写的 `stage` / `stage_chunk` → `review` → `done`。
-            `done` 的 `data` 带完整 `reply` 与剥离标记块后的 `pending_items`。
-
-        Raises:
-            ValueError: 两种需求输入都为空（路由层已拦一次，这里再兜一层）。
-        """
+        """根据**结构化需求摘要**或**自由文本需求**生成整篇 PRD。"""
         if not summary and not requirements.strip():
             raise ValueError("summary 与 requirements 至少需要提供一个")
 
-        # 折叠规则只有一处（`prd_skill.format_requirements_text`）：摘要优先，
-        # 其次渲染过的自由文本——生成与重审拿到的是**同一份需求**。
         requirements_text = format_requirements_text(summary, requirements, product_name)
+        sol_ctx = solution_context or build_solution_context(
+            summary=summary,
+            requirements=requirements,
+            product_name=product_name,
+            history=history,
+            doc_kind="prd",
+        )
         async for event in self._generate_prd_events(
             requirements_text=requirements_text,
             conversation=format_conversation(history or []),
             review_enabled=review_enabled,
+            solution_context=sol_ctx,
         ):
             yield event
 
-    def _prd_prompt(self, requirements_text: str, conversation: str) -> _PrdPrompt:
-        """组装 PRD 整篇生成的提示词与大纲骨架。
-
-        技能包在位时三份资源全量注入：`field-schema.json`（输入字段契约）、
-        `prd-template.md`（六章节骨架与渲染说明）、`writing-rules.md`（写作规范）。
-        资源缺失时退回 `prompts.py` 的内置提示词——这条降级路径必须能在回执上看见
-        （债务 D8），因此这里不补占位内容，回执上体现为 `injected_skills` 为空。
-
-        大纲骨架取模板的 `## ` 一级章节：它是**马上就要写的结构**，不是另起一套口径。
-        """
-        artifacts = load_prd_skill_artifacts()
+    def _prd_prompt(
+        self,
+        requirements_text: str,
+        conversation: str,
+        solution_context: SolutionContext,
+    ) -> _PrdPrompt:
+        """组装 PRD 整篇生成的三段式共享前缀消息与大纲骨架。"""
+        artifacts = load_product_skills("prd")
         if artifacts is None:
-            user_content = self._load_template("prd").format(
+            task_prompt = self._load_template("prd").format(
                 requirements=requirements_text,
                 conversation=conversation,
                 pending_spec=render_spec(),
             )
             return _PrdPrompt(
-                messages=self._build_messages(SYSTEM_PROMPT, user_content),
+                messages=build_shared_prefix_messages(
+                    "prd", solution_context, task_prompt=task_prompt, artifacts=None
+                ),
                 writing_rules="",
                 structure=(),
+                artifacts=None,
             )
 
         template = artifacts["prd_template"]
+        task_prompt = PRD_SKILL_GENERATION_PROMPT.format(
+            requirements=requirements_text,
+            conversation=conversation,
+            field_schema=artifacts["field_schema"],
+            prd_template=template,
+            pending_spec=render_spec(),
+        )
         return _PrdPrompt(
-            messages=self._build_messages(
-                build_prd_system_prompt(artifacts["writing_rules"]),
-                PRD_SKILL_GENERATION_PROMPT.format(
-                    requirements=requirements_text,
-                    conversation=conversation,
-                    field_schema=artifacts["field_schema"],
-                    prd_template=template,
-                    pending_spec=render_spec(),
-                ),
+            messages=build_shared_prefix_messages(
+                "prd", solution_context, task_prompt=task_prompt, artifacts=artifacts
             ),
             writing_rules=artifacts["writing_rules"],
             structure=tuple(extract_headings(template)),
+            artifacts=artifacts,
         )
 
     async def _generate_prd_events(
@@ -726,23 +643,11 @@ class DocumentService:
         requirements_text: str,
         conversation: str,
         review_enabled: bool | None,
+        solution_context: SolutionContext,
     ) -> AsyncIterator[StreamEvent]:
-        """PRD 的整篇生成事件流（三个入口共用这一份实现）。
-
-        事件顺序与接口文档 / 提示词套件**逐项对齐**：
-
-        1. 大纲：`stage(outlining)` + 可选一条 `stage_chunk`（从需求输入抽取结构）；
-        2. 撰写：`stage(writing)` 立刻亮起（整篇生成是最长的一步，不能等第一次模型
-           调用之后再报），随后逐字 `chunk`（不带章节归属）；
-        3. 审核 / 改写：`stream_review_and_rewrite`（整篇审一次，仅 high 触发一次改写，
-           改完不重审），改写稿用 `part{replace}` 整段覆盖初稿；
-        4. `done`：干净正文 + 待确认清单。
-
-        快捷流程（`review_enabled=False`）整段跳过审核：连 `review` 结论事件一起不发。
-        只跳调用、照样发一条「通过」，会被读成「审过了、没问题」——那是假信号。
-        """
-        prompt = self._prd_prompt(requirements_text, conversation)
-        doc_type, label = _product_identity("prd")
+        """PRD 的整篇生成事件流（统一使用文档规格登记表与全管线共享前缀）。"""
+        prompt = self._prd_prompt(requirements_text, conversation, solution_context)
+        doc_type, _label = _product_identity("prd")
         for outline_event in outline_events(
             "prd",
             upstream=requirements_text,
@@ -762,17 +667,12 @@ class DocumentService:
             status_text="正在生成 PRD…",
             doc_type=doc_type,
             review_enabled=review_enabled,
-            # PRD 的审核上游是**结构化需求**（整篇 JSON）：骨架器会丢掉代码块块体，
-            # 把需求压成空壳——因此这里原样注入，不骨架化。
-            review_context=lambda _clean: ProductContext(
-                doc_kind="prd",
-                doc_type=doc_type,
-                label=label,
-                writing_rules=prompt.writing_rules,
-                upstream=_prd_review_upstream(requirements_text, conversation),
+            review_context=lambda _clean: self._product_context(
+                "prd",
+                purpose="review",
+                solution_context=solution_context,
+                artifacts=prompt.artifacts,
             ),
-            # 复述判据的参考材料就是这份对话记录：正文开头若与它逐字重合，说明模型
-            # 在续写对话而不是写文档（见 `echoes_reference`）。
             echo_reference=conversation,
         ):
             yield event
@@ -915,23 +815,10 @@ class DocumentService:
         self,
         prd_content: str,
         review_enabled: bool | None = None,
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """根据 PRD 正文生成接口文档。
-
-        团队接口规范（统一响应结构、错误码、分页、鉴权等）由 `api-docs-generator` 技能包
-        整段提供，生成时全量注入提示词，要求模型按团队约定对齐——不再做「按 PRD 关键词
-        挑几条」的 RAG 检索。技能包缺失时退化为「不注入规范」的普通生成，
-        并在日志里如实报出。
-
-        Args:
-            prd_content: PRD 正文（Markdown）。
-            review_enabled: 本次是否跑「整篇审一次 → 有问题改写一次」。`None`（默认）
-                视为开启；快捷流程显式传 `False`，一遍过。
-
-        Yields:
-            `StreamEvent`，`done` 事件的 `data` 带完整 `reply`（接口文档正文）。
-        """
-        artifacts = load_skill_artifacts("api_docs")
+        """根据 PRD 正文生成接口文档（使用文档规格登记表与全管线共享前缀）。"""
+        artifacts = load_product_skills("api_docs")
         api_specs = artifacts.get("api_specs", "") if artifacts else ""
         if not api_specs:
             logger.warning(
@@ -939,22 +826,22 @@ class DocumentService:
                 extra={"event": "api_docs.skill_missing"},
             )
             api_specs = "（团队接口规范未加载，请依据通用 REST 规范与产品 PRD 自行设计）"
-        # 这份产物的「事件字段 + 展示名」只从身份表取，别处不再手写三元组
-        doc_type, label = _product_identity("api_docs")
-        user_content = API_DOCS_GENERATION_PROMPT.format(
+        doc_type, _label = _product_identity("api_docs")
+        sol_ctx = solution_context or build_solution_context(
+            prd_content=prd_content, doc_kind="api_docs"
+        )
+        task_prompt = API_DOCS_GENERATION_PROMPT.format(
             prd_content=prd_content,
             api_specs=api_specs,
             pending_spec=render_spec(),
         )
-        messages = self._build_messages(SYSTEM_PROMPT, user_content)
-        # 大纲先于撰写：只从上游 PRD 的接口清单**抽取**结构（零 LLM 调用、不发明），
-        # 抽不到就降级直接撰写——阶段事件形状不变，前端只是多一格「大纲」。
+        messages = build_shared_prefix_messages(
+            "api_docs", sol_ctx, task_prompt=task_prompt, artifacts=artifacts
+        )
         for outline_event in outline_events(
             "api_docs", upstream=prd_content, doc_type=doc_type
         ):
             yield outline_event
-        # 阶段条要**立刻**出现：整篇生成是最长的一步，若等第一次模型调用之后再报阶段，
-        # 用户在最长的那段时间里看到的是一片空白（前端因此不知道在干什么）。
         yield StreamEvent(
             type="stage",
             content="正在生成接口文档…",
@@ -966,14 +853,11 @@ class DocumentService:
             status_text="正在生成接口文档…",
             doc_type=doc_type,
             review_enabled=review_enabled,
-            # 产出规范与事件身份来自同一份上下文；上游材料骨架化：审核要核对的是
-            # 「有没有编造 / 漏掉」，需要的是事实索引而不是整篇散文。
-            review_context=lambda _clean: ProductContext(
-                doc_kind="api_docs",
-                doc_type=doc_type,
-                label=label,
-                writing_rules=api_specs,
-                upstream=skeletonize(prd_content),
+            review_context=lambda _clean: self._product_context(
+                "api_docs",
+                purpose="review",
+                solution_context=sol_ctx,
+                artifacts=artifacts,
             ),
         ):
             yield event
@@ -983,26 +867,10 @@ class DocumentService:
         prd_content: str,
         api_docs_content: str = "",
         review_enabled: bool | None = None,
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """根据 PRD 正文（可附带接口文档正文）生成提示词套件。
-
-        产出要求（提示词套件的结构与写法）由 `prompts-generator` 技能包提供，生成时作为
-        用户消息模板使用（含 `{prd_content}` / `{api_docs_content}` / `{pending_spec}`
-        占位符）；技能包缺失时退回 `prompts.py` 里的内置兜底模板，保证服务不中断。
-
-        Args:
-            prd_content: PRD 正文（Markdown）。
-            api_docs_content: 接口文档正文，**可选**。给「我有 PRD + 接口文档」入口用：
-                两份材料都在手上时，提示词可以同时参考。留空（默认）表示没有这份材料，
-                此时模板里那一节填 `NO_API_DOCS_NOTE`——写成「本次未提供」而不是留空，
-                免得模型把「空的一节」理解成「漏读了」，转头自己编一份接口契约出来。
-            review_enabled: 本次是否跑「整篇审一次 → 有问题改写一次」。`None`（默认）
-                视为开启；快捷流程显式传 `False`，一遍过。
-
-        Yields:
-            `StreamEvent`，`done` 事件的 `data` 带完整 `reply`（提示词套件正文）。
-        """
-        artifacts = load_skill_artifacts("prompts")
+        """根据 PRD 正文（可附带接口文档正文）生成提示词套件（使用文档规格与全管线共享前缀）。"""
+        artifacts = load_product_skills("prompts")
         guide = artifacts.get("prompts_guide", "") if artifacts else ""
         if not guide:
             logger.warning(
@@ -1010,17 +878,20 @@ class DocumentService:
                 extra={"event": "prompts.skill_missing"},
             )
             guide = PROMPTS_GENERATION_PROMPT
-        # 待确认清单块同样注入：提示词套件也是一份「生成的第一类产物」，与
-        # PRD / 接口文档一致地把清单剥离进 `done.data.pending_items`。
-        user_content = guide.format(
+        sol_ctx = solution_context or build_solution_context(
+            prd_content=prd_content,
+            api_docs_content=api_docs_content,
+            doc_kind="prompts",
+        )
+        task_prompt = guide.format(
             prd_content=prd_content,
             api_docs_content=api_docs_content.strip() or NO_API_DOCS_NOTE,
             pending_spec=render_spec(),
         )
-        # 这份产物的「事件字段 + 展示名」只从身份表取，别处不再手写三元组
-        doc_type, label = _product_identity("prompts")
-        messages = self._build_messages(SYSTEM_PROMPT, user_content)
-        # 大纲同构：提示词套件的大纲从 **PRD + 接口文档** 抽取（接口文档缺席时不编）。
+        doc_type, _label = _product_identity("prompts")
+        messages = build_shared_prefix_messages(
+            "prompts", sol_ctx, task_prompt=task_prompt, artifacts=artifacts
+        )
         for outline_event in outline_events(
             "prompts",
             upstream=prd_content,
@@ -1028,41 +899,23 @@ class DocumentService:
             doc_type=doc_type,
         ):
             yield outline_event
-        # 与接口文档同构：阶段条立即亮起，别让用户在最长的一步里盯着空白
         yield StreamEvent(
             type="stage",
             content="正在生成提示词套件…",
             data={"stage": "writing", "doc_type": doc_type},
         )
 
-        def _prompts_review_context(_clean: str) -> ProductContext:
-            """提示词套件的审核上下文：上游 = PRD +（可选的）接口文档，**都用全文**。
-
-            为什么这里不骨架化（与另两份不同）：接口文档的主体是请求 / 响应示例的
-            **代码块**，而 `skeletonize` 按设计只留围栏首行、块体整块丢。骨架化之后
-            审核看到的是「一节标题、没有内容」，于是把「上游读不到」记成「矛盾」——
-            线上真出现过一条：「1.2 称流式接口含 5.3 哨兵规范，上游接口文档被截断，
-            无法核实该节存在」。事实是上游根本没被截断，是被这里压掉了。
-            代价是一次更长的 prefill：提示词正文只有一两万字符，与「判错」相比这个代价
-            更小；惰性构造也保持不变（快捷流程不审就不跑）。
-            """
-            upstream = prd_content
-            if api_docs_content.strip():
-                upstream = f"{upstream}\n\n## 接口文档\n\n{api_docs_content}"
-            return ProductContext(
-                doc_kind="prompts",
-                doc_type=doc_type,
-                label=label,
-                writing_rules=guide,
-                upstream=upstream,
-            )
-
         async for event in self._stream_whole_document(
             messages,
             status_text="正在生成提示词套件…",
             doc_type=doc_type,
             review_enabled=review_enabled,
-            review_context=_prompts_review_context,
+            review_context=lambda _clean: self._product_context(
+                "prompts",
+                purpose="review",
+                solution_context=sol_ctx,
+                artifacts=artifacts,
+            ),
         ):
             yield event
 
@@ -1078,46 +931,23 @@ class DocumentService:
         product_name: str = "",
         history: list[dict[str, Any]] | None = None,
         pending_items: list[dict[str, Any]] | None = None,
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """**重新审核**一份已有文档：只产结论，不产正文（重新审核任务的唯一入口）。
-
-        三份产物（PRD / 接口文档 / 提示词套件）自票 #92 起都是**整篇生成、整篇审**，
-        因此这里只有一条路径：同一套审核提示词与解析，结论形状与生成时那一条完全一致
-        ——界面上同一份文档不会有两套结论长相。
-
-        `doc_kind` 必须是三份产物之一：缺了它既不知道审哪一份，也不知道注入哪一套规范，
-        因此直接 400（不猜默认值，与 `clarify` 同口径）。
-
-        Args:
-            doc_kind: 目标产物（`prd` / `api_docs` / `prompts`）；由任务层的 `doc_kind` 给出。
-            document: 被审的当前正文（服务端从库里取，见 C-R3）。
-            prd_content: 上游 PRD 全文（接口文档 / 提示词用）。
-            api_docs_content: 上游接口文档全文（仅提示词用）。
-            summary: 结构化需求摘要（PRD 用）。
-            requirements: 自由文本需求（PRD 用）。
-            product_name: 产品名（PRD 用）。
-            history: 需求澄清对话（PRD 用）。
-            pending_items: **当前版本**的待确认清单（由任务层从库里取）。重审是「六类全开」
-                的那个时点：没有它既判不出「清单漏登记」，也分不清已登记过的项
-                （ADR 0003 的「两时点两套口径」）。
-
-        Yields:
-            `stage(reviewing)` → 若干 `stage_chunk` → 一条 `review`。
-
-        Raises:
-            AppError: 产物类型未知、正文为空，或审核本身没跑成。
-        """
-        # 产物种类的校验只有一处（`_ensure_product_kind`）：与建任务那一刻同一句文案
+        """**重新审核**一份已有文档：只产结论，不产正文（与生成审核同源，上游喂全文）。"""
         doc_kind = _ensure_product_kind(doc_kind, action="重新审核")
-        context = self._product_context(
-            doc_kind,
-            purpose="review",
-            prd_content=prd_content,
-            api_docs_content=api_docs_content,
+        sol_ctx = solution_context or build_solution_context(
             summary=summary,
             requirements=requirements,
             product_name=product_name,
             history=history,
+            prd_content=prd_content,
+            api_docs_content=api_docs_content,
+            doc_kind=doc_kind,
+        )
+        context = self._product_context(
+            doc_kind,
+            purpose="review",
+            solution_context=sol_ctx,
         )
         async for event in stream_review_only(
             self.review_llm,
@@ -1133,123 +963,41 @@ class DocumentService:
         doc_kind: str,
         *,
         purpose: str,
-        prd_content: str = "",
-        api_docs_content: str = "",
-        summary: dict[str, Any] | None = None,
-        requirements: str = "",
-        product_name: str = "",
-        history: list[dict[str, Any]] | None = None,
-        clarify_history: list[dict[str, Any]] | None = None,
+        solution_context: SolutionContext,
+        artifacts: dict[str, str] | None = None,
     ) -> ProductContext:
-        """审核与修复**共用**的一份产物上下文（`ProductContext`）。
+        """生成审核、重新审核、修复、修复后重审**唯一共用**的产物上下文构造器（#105 / ADR 0005）。
 
-        为什么要一处：这两条链路（`review` / `review_fix`）的「规范从哪个技能包来、
-        缺件怎么降级、事件报哪个 doc_type、界面上叫什么、上游给什么粒度」必须逐字一致——
-        它们描述的是同一份产物。此前各写一份，改一处忘一处就会出现「重审说接口文档、
-        修复说 api_doc」这种同物异名。
-
-        上游材料的**唯一差别**是 `purpose`：
-
-        - `review`（审核 / 重审）：**骨架化**。审核核对「有没有编造」，要的是事实索引，
-          不是整篇散文（与生成时的 `stream_review_and_rewrite` 同口径）；
-        - `fix`（修复）：整段全文。修复要照着原文改，骨架会把散文里的事实丢掉。
-
-        规范缺失时**不报错**（降级看得见：日志 + 提示词里一句显式说明）：
-        - 审核侧留空，`review_messages` 写成「（未提供产出规范，按通用规范核对）」；
-        - 修复侧退回内置提示词 / 通用 REST 规范——重写没有规范可依就只剩编造。
-
-        Args:
-            doc_kind: 目标产物（三份之一，调用方已用 `_ensure_product_kind` 校验过）。
-            purpose: `review` / `fix`；既是降级日志的归类，也决定上游是否整段注入。
-            prd_content / api_docs_content: 上游全文（接口文档 / 提示词用）。
-            summary / requirements / product_name / history / clarify_history: PRD 的需求侧
-                上游（摘要或自由文本 + 两条澄清线程）。
-
-        Returns:
-            可直接交给 `stream_review_only` / `fix_messages` 的上下文。
+        不再对上游材料做 `skeletonize()`：四条路径全部吃同一份 `solution_context`（需求输入 +
+        四条含归档澄清线程 + 上游全文），保证前缀逐字一致并根治骨架化丢代码块缺陷。
         """
+        from backend.services.document_products import solution_prefix
+
+        spec = product_spec(doc_kind)
         purpose_label = "重审" if purpose == "review" else "修复"
-        full_text = purpose == "fix"
-        doc_type, label = _product_identity(doc_kind)
-
-        if doc_kind == "prd":
-            artifacts = load_prd_skill_artifacts()
-            writing_rules = artifacts["writing_rules"] if artifacts else ""
-            if not writing_rules:
-                logger.warning(
-                    "prd-generator 技能包未加载，%s将按通用写作规范核对",
-                    purpose_label,
-                    extra={"event": f"prd.{purpose}_skill_missing"},
-                )
-            requirement_text = format_requirements_text(summary, requirements, product_name)
-            sections = [
-                "## 需求输入（结构化摘要 / 自由文本）\n\n"
-                + (requirement_text or f"（未提供需求输入，本次{purpose_label}仅依据正文）")
-            ]
-            if history:
-                sections.append(f"## 需求澄清对话\n\n{format_conversation(history)}")
-            if clarify_history:
-                sections.append(f"## PRD 澄清对话\n\n{format_conversation(clarify_history)}")
-            return ProductContext(
-                doc_kind=doc_kind,
-                doc_type=doc_type,
-                label=label,
-                writing_rules=writing_rules,
-                upstream="\n\n".join(sections),
-            )
-
-        if doc_kind == "prompts":
-            artifacts = load_skill_artifacts("prompts")
-            guide = artifacts.get("prompts_guide", "") if artifacts else ""
-            if not guide:
-                logger.warning(
-                    "prompts-generator 技能包未加载，%s将按通用规范核对",
-                    purpose_label,
-                    extra={"event": f"prompts.{purpose}_skill_missing"},
-                )
-                if full_text:
-                    guide = PROMPTS_GENERATION_PROMPT
-            upstream = (
-                f"## PRD（当前版本全文）\n\n{prd_content.strip() or '（未提供 PRD 正文）'}"
-                if full_text
-                else skeletonize(prd_content)
-            )
-            if api_docs_content.strip():
-                body = (
-                    api_docs_content
-                    if full_text
-                    else skeletonize(api_docs_content)
-                )
-                upstream = f"{upstream}\n\n## 接口文档\n\n{body}"
-            return ProductContext(
-                doc_kind=doc_kind,
-                doc_type=doc_type,
-                label=label,
-                writing_rules=guide,
-                upstream=upstream,
-            )
-
-        artifacts = load_skill_artifacts("api_docs")
-        api_specs = artifacts.get("api_specs", "") if artifacts else ""
-        if not api_specs:
+        loaded = artifacts if artifacts is not None else load_product_skills(spec.doc_kind)
+        writing_rules = loaded.get(spec.review_rules_key, "") if loaded and spec.review_rules_key else ""
+        if not writing_rules:
             logger.warning(
-                "api-docs-generator 技能包未加载，%s将按通用规范核对",
+                "%s技能包未加载，%s将按通用规范核对",
+                spec.label,
                 purpose_label,
-                extra={"event": f"api_docs.{purpose}_skill_missing"},
+                extra={"event": f"{spec.doc_kind}.{purpose}_skill_missing"},
             )
-            if full_text:
-                api_specs = "（团队接口规范未加载，请依据通用 REST 规范与产品 PRD 自行设计）"
-        upstream = (
-            f"## PRD（当前版本全文）\n\n{prd_content.strip() or '（未提供 PRD 正文）'}"
-            if full_text
-            else skeletonize(prd_content)
-        )
+            if purpose == "fix":
+                if spec.doc_kind == "prompts":
+                    writing_rules = PROMPTS_GENERATION_PROMPT
+                elif spec.doc_kind == "api_docs":
+                    writing_rules = "（团队接口规范未加载，请依据通用 REST 规范与产品 PRD 自行设计）"
+
         return ProductContext(
-            doc_kind=doc_kind,
-            doc_type=doc_type,
-            label=label,
-            writing_rules=api_specs,
-            upstream=upstream,
+            doc_kind=spec.doc_kind,
+            doc_type=spec.doc_type,
+            label=spec.label,
+            writing_rules=writing_rules,
+            upstream=solution_prefix(spec.doc_kind, solution_context),
+            solution_context=solution_context,
+            skill_artifacts=loaded,
         )
 
     async def fix_document_stream(
@@ -1266,63 +1014,27 @@ class DocumentService:
         history: list[dict[str, Any]] | None = None,
         clarify_history: list[dict[str, Any]] | None = None,
         pending_items: list[dict[str, Any]] | None = None,
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """**按审核结论修复**一份已有文档（`review_fix` 任务，票 #56）。
-
-        三步，顺序不能换：
-
-        1. **整篇重写**：依据是**当前版本那条结论**（问题逐条）+ 上游材料全文。
-           上游由目标产物决定，且一律**整段注入**——接口文档看 PRD 全文，提示词看
-           PRD 与接口文档全文，PRD 看需求输入与两条澄清线程（ADR 0002）。
-        2. **只审一次、不再改写**：审的是刚重写出来的这一版；即便仍判「有问题」，
-           也不进入改写（C-R2）。这一步复用与生成 / 重审**同一段**审核代码。
-        3. 收尾由任务层完成：`done.reply` 与 `review` 结论由 `_write_document`
-           **同批写进新追加的那一版**（版本来源 = `review_fix`）。
-
-        失败边界（与 AC 一一对应）：
-
-        - **重写失败**（调用报错 / 空正文）→ 抛 `AppError`，任务判失败，正文与版本都不动；
-        - **重审失败** → 补一条「没审成」的 `review` 事件（判定空串）后照常收尾：
-          正文落库、结论留空。没有结论 ≠ 通过，界面据此显示「审核失败」。
-
-        Args:
-            doc_kind: 目标产物（`prd` / `api_docs` / `prompts`）；缺了不猜，直接 400。
-            document: 被修的那一版正文（服务端从库里取，见 C-R3）。
-            conclusion: 当前版本的审核结论（`document_versions.review` 解出来的对象）。
-            prd_content: 上游 PRD 全文（接口文档 / 提示词用）。
-            api_docs_content: 上游接口文档全文（仅提示词用）。
-            summary: 结构化需求摘要（PRD 用）。
-            requirements: 自由文本需求（PRD 用）。
-            product_name: 产品名（PRD 用）。
-            history: 需求澄清线程（`requirement`，PRD 用）。
-            clarify_history: PRD 澄清线程（`prd-clarify`，PRD 用）。
-            pending_items: **当前版本**的待确认清单（任务层从库里取）。修复提示词要摆出
-                「已经登记过哪些」：否则模型会重复登记，或用默认值把「缺」填成「编造」。
-
-        Yields:
-            `stage(writing)` → 若干 `chunk` → `part{replace}`（干净正文）→
-            重审的 `stage(reviewing)` / `stage_chunk` / `review` → `done`。
-
-        Raises:
-            AppError: 产物类型未知、正文为空、结论不是「有问题」、或重写没跑成。
-                前三种是请求错误（400），最后一种按上游故障（任务判失败）。
-        """
-        # 产物种类与「结论必须是『有问题』」各只有一处把关（都收在服务层公共入口里）
+        """**按审核结论修复**一份已有文档（`review_fix` 任务）。"""
         doc_kind = _ensure_product_kind(doc_kind, action="按结论修复")
         if not (document or "").strip():
             raise AppError(ErrorCode.INVALID_REQUEST, "这份文档还没有正文，无法按结论修复")
         review = conclusion_to_review(conclusion)
-
-        context = self._product_context(
-            doc_kind,
-            purpose="fix",
-            prd_content=prd_content,
-            api_docs_content=api_docs_content,
+        sol_ctx = solution_context or build_solution_context(
             summary=summary,
             requirements=requirements,
             product_name=product_name,
             history=history,
             clarify_history=clarify_history,
+            prd_content=prd_content,
+            api_docs_content=api_docs_content,
+            doc_kind=doc_kind,
+        )
+        context = self._product_context(
+            doc_kind,
+            purpose="fix",
+            solution_context=sol_ctx,
         )
 
         yield StreamEvent(
@@ -1331,7 +1043,6 @@ class DocumentService:
             data={"stage": "writing", "doc_type": context.doc_type},
         )
 
-        # 实时增量先过抑制器：待确认块可能被切在 chunk 边界，漏出去就是正文里多一段哨兵
         suppressor = PendingBlockSuppressor()
         chunks: list[str] = []
         try:
@@ -1343,6 +1054,9 @@ class DocumentService:
                     writing_rules=context.writing_rules,
                     upstream=context.upstream,
                     pending_items=pending_items,
+                    doc_kind=context.doc_kind,
+                    solution_context=context.solution_context,
+                    skill_artifacts=context.skill_artifacts,
                 ),
             ):
                 chunks.append(delta)
@@ -1375,8 +1089,6 @@ class DocumentService:
             raise AppError(
                 ErrorCode.LLM_UPSTREAM_ERROR, f"{context.label}修复产出的正文为空，请再试一次"
             )
-        # 预览改用**干净正文**：初稿是模型原始输出（可能带待确认块），这里是剥离后的定稿。
-        # 与生成链路的改写同样的整段覆盖语义，前端不会「初稿 + 修稿」叠字。
         yield StreamEvent(
             type="part",
             content="",
@@ -1386,11 +1098,6 @@ class DocumentService:
         async for event in self._rereview_after_fix(
             context=context,
             document=final_reply,
-            summary=summary,
-            requirements=requirements,
-            product_name=product_name,
-            history=history,
-            # 修复后的重审看的是**新正文**的清单：刚补登记进来的项不能算漏登记
             pending_items=items,
         ):
             yield event
@@ -1406,50 +1113,13 @@ class DocumentService:
         *,
         context: ProductContext,
         document: str,
-        summary: dict[str, Any] | None,
-        requirements: str,
-        product_name: str,
-        history: list[dict[str, Any]] | None = None,
         pending_items: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """修复后的**重审**：只审不改，失败降级成「没有结论」而不是判任务失败。
-
-        为什么与「重新审核」不同口径：重审的唯一产出就是判定，没审成就是失败（C-R1）；
-        而修复的主要产出是**新正文**——正文已经重写好了，因为这次重审没跑成就把它丢掉，
-        用户白等一次、还得再点一次修复。这里的代价只是「结论留空」，界面标「审核失败」，
-        再点一次「重新审核」即可补上。
-
-        审核侧仍然只看骨架（与生成 / 重审同口径）——它是核对「有没有编造」，
-        需要的是事实索引；重写那一步看的才是全文。
-
-        **PRD 例外**：它的上游是**结构化需求**（整篇 JSON）。骨架器会丢弃代码块块体，
-        把需求压成一个空壳——审核因此拿不到「唯一事实来源」，正文里任何具体内容都会
-        被判成编造。所以 PRD 的上游原样注入，只有 Markdown 类上游才骨架化。
-
-        `history` 是需求澄清线程：与「重新审核」同口径进提示词（见
-        `_product_context` 的 PRD 分支）。修复看得见的事实，重审也必须看得见，
-        否则同一份正文会因为「走的是修复还是重审」得到两种判定。
-
-        `pending_items` 是**刚重写出来的那一版**的待确认清单（`extract` 的产物）：
-        修复后的重审同样六类全开，清单必须是新正文的那一份——拿修复前那份去比，
-        「刚补登记进来的项」会被当成漏登记。
-        """
+        """修复后的**重审**：只审不改，沿用同一份全文共享前缀，失败降级成「没有结论」。"""
         try:
-            # 上游粒度与生成 / 重审同口径：Markdown 类上游骨架化，PRD 的需求原样注入
-            upstream = (
-                context.upstream
-                if context.doc_kind == "prd"
-                else skeletonize(context.upstream)
-            )
             async for event in stream_review_only(
                 self.review_llm,
-                context=ProductContext(
-                    doc_kind=context.doc_kind,
-                    doc_type=context.doc_type,
-                    label=context.label,
-                    writing_rules=context.writing_rules,
-                    upstream=upstream,
-                ),
+                context=context,
                 document=document,
                 section_titles="\n".join(extract_headings(document)),
                 pending_items=pending_items,
@@ -1462,8 +1132,6 @@ class DocumentService:
                 exc_info=True,
                 extra={"event": "doc.fix_rereview_failed"},
             )
-            # 判定空串 = 没审成：任务照常成功，但**不写结论**（没有结论 ≠ 通过）。
-            # 收尾会把它落成 `review_failed_at`（US3），界面据此显示「审核失败（时间）」。
             yield review_event(context.doc_kind, None)
 
     async def optimize_document_stream(
@@ -1471,28 +1139,21 @@ class DocumentService:
         document: str,
         instruction: str,
         doc_kind: str = "",
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """按用户指令优化既有文档。
-
-        `doc_kind` 决定注入哪一套产出规范。它是「这次改的是哪一份产物」——没有它就只能
-        用降级说明，而回执却会照旧报出一个技能包身份，两边就对不上了（见 `job_service`
-        的 `_target_product_kind`）。非 job 通道（老的 `/optimize-document-stream`）不传，
-        因此这里给的是空串而不是默认 `prd`：宁可退回「不注入规范」，也不假装注入的是 PRD 那套。
-
-        Args:
-            document: 原文档正文（Markdown）。
-            instruction: 用户的优化要求。
-            doc_kind: 目标产物类型（`prd` / `api_docs` / `prompts`）；为空则不注入规范。
-
-        Yields:
-            `StreamEvent`，`done` 事件的 `data` 带完整 `reply`（优化后的文档正文）。
-        """
+        """按用户指令优化既有文档（有已知文档种类时复用全管线共享前缀）。"""
         user_content = self._load_template("optimize").format(
             instruction=instruction,
             document=document,
             skill_context=format_rewrite_reference(doc_kind),
         )
-        messages = self._build_messages(SYSTEM_PROMPT, user_content)
+        if doc_kind in PRODUCT_SPECS:
+            sol_ctx = solution_context or build_solution_context(doc_kind=doc_kind)
+            messages = build_shared_prefix_messages(
+                doc_kind, sol_ctx, task_prompt=user_content
+            )
+        else:
+            messages = self._build_messages(SYSTEM_PROMPT, user_content)
         async for event in iter_reply_events(
             self.llm,
             messages,
@@ -1506,33 +1167,26 @@ class DocumentService:
         document: str,
         history: list[dict[str, Any]] | None = None,
         doc_kind: str = "prd",
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """按本轮澄清对话改写文档，产出完整正文（含重算后的待确认清单）。
-
-        与 `optimize_document_stream` 的区别在**输入**：优化吃一句用户指令，这里吃一整轮
-        澄清对话——用户是在问答里把「待确认」逐条敲定的，结论散在对话记录中，因此必须把
-        完整对话交给模型，并明确要求它只动涉及到的章节（见 `CLARIFICATION_REWRITE_PROMPT`）。
-
-        **这里是「改写后重算清单」的落点**：改写输出末尾附一个新的待确认块，实时 `chunk`
-        先过抑制器、`done` 时再 `extract` 一次，与三条生成线完全同款——因此「换了正文却
-        忘了重算清单」在这条路径上同样没有落脚点。
-
-        Args:
-            document: 原文档正文（Markdown）。
-            history: 本轮澄清对话记录（`{role, content}` 列表）。
-            doc_kind: 目标产物类型，决定注入哪一套产出规范。
-
-        Yields:
-            `StreamEvent`；`done` 的 `data` 带完整 `reply` 与 `pending_items`（重算后的清单）。
-        """
+        """按本轮澄清对话改写文档（复用全管线共享前缀）。"""
         user_content = CLARIFICATION_REWRITE_PROMPT.format(
             history=format_conversation(history),
             document=document,
             skill_context=format_rewrite_reference(doc_kind),
             pending_spec=render_spec(),
         )
+        if doc_kind in PRODUCT_SPECS:
+            sol_ctx = solution_context or build_solution_context(
+                clarify_history=history, doc_kind=doc_kind
+            )
+            messages = build_shared_prefix_messages(
+                doc_kind, sol_ctx, task_prompt=user_content
+            )
+        else:
+            messages = self._build_messages(SYSTEM_PROMPT, user_content)
         async for event in self._rewrite_stream(
-            user_content,
+            messages,
             status_text="正在按澄清结果改写文档…",
             doc_type="clarify",
         ):
@@ -1543,34 +1197,24 @@ class DocumentService:
         document: str,
         pending_items: list[dict[str, Any]],
         doc_kind: str = "prd",
+        solution_context: SolutionContext | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """让 AI **自己拍板**待确认问题并改写文档（用户不参与）。
-
-        「按澄清对话改写」要求模型**不许编造**（见 `CLARIFICATION_REWRITE_PROMPT` 第四条），
-        因为它只能复述用户说过的话；这条链路正相反——用户选择不出面，模型必须**替用户拍板**，
-        所以用的是另一套提示词（`AUTO_CLARIFY_PROMPT`）：取最保守的行业默认值，
-        拿不准的才留在清单里。
-
-        两条链路共用同一段「剥离标记块 + 重算清单」的收尾（`_rewrite_stream`）：
-        改写后的清单可能少几条（拍板掉的），也可能仍有几条（真需要用户提供事实），
-        由模型自己决定，前端照单展示。
-
-        Args:
-            document: 原文档正文（Markdown）。
-            pending_items: 待拍板的清单（后端结构，不是前端拼好的文本）。
-            doc_kind: 目标产物类型，决定注入哪一套产出规范。
-
-        Yields:
-            `StreamEvent`；`done` 的 `data` 带完整 `reply` 与重算后的 `pending_items`。
-        """
+        """让 AI **自己拍板**待确认问题并改写文档（复用全管线共享前缀）。"""
         user_content = AUTO_CLARIFY_PROMPT.format(
             document=document,
             pending_items=format_pending_items(pending_items),
             skill_context=format_rewrite_reference(doc_kind),
             pending_spec=render_spec(),
         )
+        if doc_kind in PRODUCT_SPECS:
+            sol_ctx = solution_context or build_solution_context(doc_kind=doc_kind)
+            messages = build_shared_prefix_messages(
+                doc_kind, sol_ctx, task_prompt=user_content
+            )
+        else:
+            messages = self._build_messages(SYSTEM_PROMPT, user_content)
         async for event in self._rewrite_stream(
-            user_content,
+            messages,
             status_text="正在逐条拍板待确认问题…",
             doc_type="auto_clarify",
         ):
@@ -1578,19 +1222,12 @@ class DocumentService:
 
     async def _rewrite_stream(
         self,
-        user_content: str,
+        messages: list[BaseMessage],
         *,
         status_text: str,
         doc_type: str,
     ) -> AsyncIterator[StreamEvent]:
-        """「改写一份既有文档」的公共收尾：流式输出 + 剥离标记块 + 重算清单。
-
-        澄清改写与 AI 自行澄清只差**提示词**（一个复述用户结论、一个替用户拍板），
-        收尾动作完全一样，因此收在这一处：实时 `chunk` 先过抑制器（标记块可能被切在
-        分片边界），`done` 时对完整 reply 再 `extract` 一次，得到干净正文与清单。
-        两条链路各写一遍的话，「换了正文却忘了重算清单」就有了落脚点。
-        """
-        messages = self._build_messages(SYSTEM_PROMPT, user_content)
+        """「改写一份既有文档」的公共收尾：流式输出 + 剥离标记块 + 重算清单。"""
         suppressor = PendingBlockSuppressor()
         async for event in iter_reply_events(
             self.llm,
@@ -1654,6 +1291,7 @@ async def generate_prd_from_summary_stream(
     product_name: str = "",
     history: list[dict[str, Any]] | None = None,
     review_enabled: bool | None = None,
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """根据结构化摘要（或自由文本需求）生成 PRD 的流式入口。"""
     async for event in get_service().generate_prd_from_summary_stream(
@@ -1662,6 +1300,7 @@ async def generate_prd_from_summary_stream(
         product_name=product_name,
         history=history,
         review_enabled=review_enabled,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1669,11 +1308,13 @@ async def generate_prd_from_summary_stream(
 async def generate_api_docs_stream(
     prd_content: str,
     review_enabled: bool | None = None,
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """生成接口文档的流式入口。"""
     async for event in get_service().generate_api_docs_stream(
         prd_content=prd_content,
         review_enabled=review_enabled,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1693,16 +1334,14 @@ async def generate_prompts_stream(
     prd_content: str,
     api_docs_content: str = "",
     review_enabled: bool | None = None,
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
-    """生成提示词套件的流式入口（`prompts` 任务走这里）。
-
-    `api_docs_content` 可选：只有 PRD 的方案按「只有 PRD」处理（例如导入入口只录了
-    PRD 的情况）。这条入口没有直连路由——三份产物的生成只有任务通道（#61）。
-    """
+    """生成提示词套件的流式入口（`prompts` 任务走这里）。"""
     async for event in get_service().generate_prompts_stream(
         prd_content=prd_content,
         api_docs_content=api_docs_content,
         review_enabled=review_enabled,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1718,6 +1357,7 @@ async def review_document_stream(
     product_name: str = "",
     history: list[dict[str, Any]] | None = None,
     pending_items: list[dict[str, Any]] | None = None,
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """重新审核一份已有文档的流式入口（`review` 任务走这里，只审不改）。"""
     async for event in get_service().review_document_stream(
@@ -1730,6 +1370,7 @@ async def review_document_stream(
         product_name=product_name,
         history=history,
         pending_items=pending_items,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1747,6 +1388,7 @@ async def fix_document_stream(
     history: list[dict[str, Any]] | None = None,
     clarify_history: list[dict[str, Any]] | None = None,
     pending_items: list[dict[str, Any]] | None = None,
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """按审核结论修复一份已有文档的流式入口（`review_fix` 任务走这里）。"""
     async for event in get_service().fix_document_stream(
@@ -1761,6 +1403,7 @@ async def fix_document_stream(
         history=history,
         clarify_history=clarify_history,
         pending_items=pending_items,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1769,16 +1412,14 @@ async def optimize_document_stream(
     document: str,
     instruction: str,
     doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
-    """优化文档的流式入口。
-
-    `doc_kind` 决定注入哪一套产出规范；老的 `/optimize-document-stream` 通道不传，
-    此时退回「不注入规范」的降级说明。
-    """
+    """优化文档的流式入口。"""
     async for event in get_service().optimize_document_stream(
         document=document,
         instruction=instruction,
         doc_kind=doc_kind,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1787,12 +1428,14 @@ async def apply_clarification_stream(
     document: str,
     history: list[dict[str, Any]] | None = None,
     doc_kind: str = "prd",
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """按澄清对话改写文档的流式入口（`clarify` 任务走这里）。"""
     async for event in get_service().apply_clarification_stream(
         document=document,
         history=history,
         doc_kind=doc_kind,
+        solution_context=solution_context,
     ):
         yield event
 
@@ -1801,11 +1444,13 @@ async def auto_clarify_stream(
     document: str,
     pending_items: list[dict[str, Any]],
     doc_kind: str = "prd",
+    solution_context: SolutionContext | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """AI 自行拍板待确认问题并改写文档的流式入口（`auto_clarify` 任务走这里）。"""
     async for event in get_service().auto_clarify_stream(
         document=document,
         pending_items=pending_items,
         doc_kind=doc_kind,
+        solution_context=solution_context,
     ):
         yield event

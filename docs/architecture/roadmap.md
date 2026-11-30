@@ -810,3 +810,41 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 - 文档：本节、[`ARCHITECTURE.md`](./ARCHITECTURE.md) §5.14、[`../adr/0004-user-ui-readability-and-copy-discipline.md`](../adr/0004-user-ui-readability-and-copy-discipline.md)、`design/prdwright-clone/README.md`（文案纪律与改法）。
 - **未执行**：提交与推送（由用户确认）。
 
+---
+
+## 16. 本轮：架构深化与现网缺陷根治（总票 #107，T1 #105 ~ T8 #113）
+
+由全仓架构深化评审驱动的 8 票收口，严格按「先文档 → 会红用例 → 代码改造 → 全量离线测试 → 收口核对 → `git add -An .` 预演」逐票交付。跨层决策见 [`../adr/0005-prompt-composition-and-shared-prefix.md`](../adr/0005-prompt-composition-and-shared-prefix.md)，现状落点见 [`ARCHITECTURE.md`](./ARCHITECTURE.md) §5.15。
+
+### 16.1 票序与依赖
+
+```text
+建议执行顺序：#105 (T1) → #106 (T6) → #108 (T3) → #109 (T5) → #110 (T4) → #111 (T2) → #112 (T7) → #113 (T8)
+依赖关系：#109 阻塞于 #105；#112 阻塞于 #108；#111 阻塞于 #110；#113 阻塞于 #109
+```
+
+| 票 | 代号 | 主题 | 状态 |
+| --- | --- | --- | --- |
+| **#105** | T1 | 文档规格深模块 + 全管线共享 KV 缓存前缀 + 澄清归档 + 缓存计量底座 | 已实现 |
+| **#106** | T6 | 管理端跨端契约守卫、现网双 Bug 修复、本地时间统一与后台单事务 | 待开始 |
+| **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 待开始 |
+| **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 阻塞于 #105 |
+| **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 待开始 |
+| **#111** | T2 | 用户端在途任务运行控制器深模块（修 6 处运行态缺陷） | 阻塞于 #110 |
+| **#112** | T7 | 后端生成任务物理迁入内部包与提交接缝收口 | 阻塞于 #108 |
+| **#113** | T8 | 热配置读写分层收拢、`llm_factory` 公开接缝与浅残骸清理 | 阻塞于 #109 |
+
+### 16.2 本票 #105（T1）范围与验收
+
+1. **文档规格深模块**（`backend/src/backend/services/document_products.py`）：三份文档种类的差异收成一张登记表，未知种类当场失败；删 `prd_skill.load_prd_skill_artifacts()` 与零调用 `document_store.DOWNSTREAM_KINDS`。
+2. **全管线共享前缀 & 取消审核骨架化**：覆盖全部文档类调用，前缀固定「部署级 → 方案级（需求 + 全部及已归档澄清线程 + 上游全文）→ 本次」；生成 / 重审 / 修复后重审三条路审核上游逐字同源，删 `doc_skeleton.skeletonize()` 与 `_rereview_after_fix` 4 个死参数；超上限直接报错不截断。
+3. **澄清线程归档**：迁移 `0009`（`backend/migrations/versions/0009_chat_archive_and_cached_tokens.py`）给 `chat_turns` 加 `archived_at`；整篇生成成功收尾同事务归档对应 `<doc>-clarify` 线程——对话页不显示，后续撰写与审核仍读取。
+4. **KV 缓存断点与计量**：方舟补映射 `cached_tokens`，Anthropic 在部署级与方案级末尾挂 `cache_control: {"type": "ephemeral"}`，OpenAI 兼容流式带用量；`RunMeter` / `StepUsage` / `generation_jobs.usage` / `job_attempts.cached_input_tokens` 落库。
+5. **复测与收口**：
+   - 新增行为用例：`backend/tests/test_document_products_and_cache.py`（6 条，覆盖文档规格登记表与删浅重复、提示词重审/修复后重审不再丢失上游业务约束、全部 8 类文档调用逐字节一致 3 消息前缀与 Anthropic 断点、澄清线程成功同事务归档/失败不归档/重审仍读已归档、方舟与 Anthropic 缓存命中记入 `RunMeter` 与 `job_attempts.cached_input_tokens`）。
+   - 同步清理退役测试：`backend/tests/test_doc_skeleton.py` 移除 4 条 `skeletonize` 用例；`backend/tests/test_document_review.py` 将原骨架化断言替换为共享全文前缀断言；`backend/tests/test_skill_assets.py` 改走 `load_product_skills("prd")`；`backend/tests/test_layering.py` / `test_llm_meter.py` / `test_generation_job.py` 补登记 `cached_input_tokens`；6 份审核测试假模型适配共享前缀消息结构。
+   - 后端全量离线回归：`cd backend && uv run pytest -q` → **1531 passed / 0 failed / 0 skipped**（实测基线：收集 **1531** 条 = 1320 个 `def test_` 函数 + 211 参数化增量；相对改前基线 1529 为 +6 新增 / -4 退役 `skeletonize`）。
+   - 文档同步：`GLOSSARY.md`、`docs/adr/0005-prompt-composition-and-shared-prefix.md`、`docs/architecture/ARCHITECTURE.md`（§3.8、§5.15）、`docs/architecture/roadmap.md`（§16）、`docs/agents/conventions.md`（§5）。
+   - **未执行**：提交与推送（等用户审阅 `git add -An .` 预演后确认）。
+
+

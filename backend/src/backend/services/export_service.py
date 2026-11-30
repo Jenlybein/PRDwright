@@ -59,8 +59,10 @@ _RESERVED_NAMES = frozenset(
     | {f"lpt{i}" for i in range(1, 10)}
 )
 
-# 产物类型 → 导出文件名。用连字符而不是下划线：这是给人看的文件名。
-_KIND_FILES = {"prd": "prd.md", "api_docs": "api-docs.md", "prompts": "prompts.md"}
+from backend.services.document_products import PRODUCT_SPECS
+
+# 产物类型 → 导出文件名：统一取自文档规格登记表（小写连字符）。
+_KIND_FILES = {kind: spec.export_filename.lower() for kind, spec in PRODUCT_SPECS.items()}
 
 # 线程名（`stage`）→ 导出时的中文标题。未知线程原样用 `stage`，不丢数据。
 _STAGE_TITLES = {

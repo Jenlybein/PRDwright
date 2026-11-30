@@ -9,14 +9,18 @@ from __future__ import annotations
 
 from conftest import PRD_SKILL_ARTIFACTS, write_skill_package
 
+from backend.services.document_products import load_product_skills
 from backend.services.prd_skill import (
     NO_CONVERSATION_PLACEHOLDER,
     build_prd_system_prompt,
     format_conversation,
     format_freeform_requirements,
-    load_prd_skill_artifacts,
 )
 from backend.services.prompts import SYSTEM_PROMPT
+
+
+def _load_prd_artifacts() -> dict[str, str] | None:
+    return load_product_skills("prd")
 
 
 # ----------------------------------------------------------------------------
@@ -38,8 +42,9 @@ def test_artifacts_follow_skill_declaration(temp_skills_root) -> None:
         },
     )
 
-    artifacts = load_prd_skill_artifacts()
+    artifacts = _load_prd_artifacts()
 
+    assert artifacts is not None
     assert set(artifacts) == {"field_schema", "writing_rules"}
     assert artifacts["writing_rules"].startswith("初始内容")
 
@@ -49,8 +54,9 @@ def test_artifacts_are_file_contents(temp_skills_root) -> None:
     skill_dir = write_skill_package(temp_skills_root, "prd-generator")
     (skill_dir / PRD_SKILL_ARTIFACTS["prd_template"]).write_text("# 模板正文\n", encoding="utf-8")
 
-    artifacts = load_prd_skill_artifacts()
+    artifacts = _load_prd_artifacts()
 
+    assert artifacts is not None
     assert artifacts["prd_template"] == "# 模板正文\n"
 
 
@@ -60,7 +66,7 @@ def test_returns_none_when_skill_missing(temp_skills_root) -> None:
     这条降级必须在回执上看得见（本次的 `injected_skills` 为空），
     所以这里刻意不返回空字典、也不补占位内容。
     """
-    assert load_prd_skill_artifacts() is None
+    assert _load_prd_artifacts() is None
 
 
 def test_returns_none_when_manifest_is_broken(temp_skills_root) -> None:
@@ -69,17 +75,17 @@ def test_returns_none_when_manifest_is_broken(temp_skills_root) -> None:
     skill_dir.mkdir()
     (skill_dir / "skill.yaml").write_text("name: [未闭合\n", encoding="utf-8")
 
-    assert load_prd_skill_artifacts() is None
+    assert _load_prd_artifacts() is None
 
 
 def test_returns_none_when_any_artifact_missing(temp_skills_root) -> None:
     """任一资源缺失就整体返回 `None`：半套规范比没有规范更危险（风格会前后不一致）。"""
     write_skill_package(temp_skills_root, "prd-generator")
-    assert load_prd_skill_artifacts() is not None
+    assert _load_prd_artifacts() is not None
 
     (temp_skills_root / "prd-generator" / PRD_SKILL_ARTIFACTS["writing_rules"]).unlink()
 
-    assert load_prd_skill_artifacts() is None
+    assert _load_prd_artifacts() is None
 
 
 # ----------------------------------------------------------------------------

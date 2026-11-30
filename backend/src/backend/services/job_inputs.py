@@ -49,6 +49,7 @@ from backend.core.errors import AppError, ErrorCode
 from backend.repositories.chat_turn_repo import ChatTurnRepository, to_history_item
 from backend.repositories.solution_repo import SolutionRepository
 from backend.services import document_store
+from backend.services.document_products import CLARIFY_THREAD_ORDER, PRODUCT_SPECS
 from backend.services.document_review import conclusion_to_review
 from backend.services.job_product_kind import _ensure_product_kind
 from backend.services.prd_skill import format_requirements_text
@@ -83,19 +84,9 @@ _KIND_LABELS: dict[str, str] = {
     "review_fix": "按结论修复",
 }
 
-# 文档**种类** → 它自己的那条澄清线程（四条线程之一，见 `core/chat_kinds.py`）。
-_CLARIFY_STAGES: dict[str, str] = {
-    "prd": "prd-clarify",
-    "api_docs": "api-docs-clarify",
-    "prompts": "prompts-clarify",
-}
-
-# 产物类型 → 给人看的名字（「这一份还没有正文」这类提示要能直接读懂说的是谁）。
-_DOC_KIND_LABELS: dict[str, str] = {
-    "prd": "PRD",
-    "api_docs": "接口文档",
-    "prompts": "提示词套件",
-}
+# 文档**种类** → 澄清线程 / 展示名：统一取自文档规格登记表（#105）。
+_CLARIFY_STAGES: dict[str, str] = {kind: spec.clarify_stage for kind, spec in PRODUCT_SPECS.items()}
+_DOC_KIND_LABELS: dict[str, str] = {kind: spec.label for kind, spec in PRODUCT_SPECS.items()}
 
 # 需求澄清线程的标识（PRD 的上游之一）。
 _REQUIREMENT_STAGE = "requirement"
@@ -157,11 +148,15 @@ def resolve_runtime_inputs(
     if kind == "prd":
         return _prd_inputs(owner_id, solution_id)
     if kind == "api_docs":
-        return {"prd_content": _upstream_prd(owner_id, solution_id, "接口文档生成")}
+        return _api_docs_inputs(owner_id, solution_id)
     if kind == "prompts":
         return _prompts_inputs(owner_id, solution_id)
     if kind == "clarify":
-        return {"history": _clarify_history(owner_id, solution_id, doc_kind)}
+        shared = _shared_solution_inputs(owner_id, solution_id)
+        shared["history"] = _clarify_history(owner_id, solution_id, doc_kind)
+        return shared
+    if kind in ("optimize", "auto_clarify"):
+        return _shared_solution_inputs(owner_id, solution_id)
     if kind == "review":
         return _review_inputs(owner_id, solution_id, doc_kind)
     if kind == "review_fix":
@@ -202,28 +197,49 @@ def _picked_api_docs(contents: dict[str, str], solution: _SolutionInputs) -> str
     return _first_non_empty(contents.get("api_docs", ""), solution.pasted_api_docs)
 
 
-def _upstream_prd(owner_id: int, solution_id: int, label: str) -> str:
-    """接口文档 / 提示词的上游 PRD：库内当前版本 → 方案上的录入文本 → 400。"""
-    contents = _document_contents(owner_id, solution_id)
+def _shared_solution_inputs(
+    owner_id: int,
+    solution_id: int,
+    *,
+    rows: list[dict[str, Any]] | None = None,
+    solution: _SolutionInputs | None = None,
+) -> dict[str, Any]:
+    """一次取齐方案级共享前缀所需的全部事实（需求输入 + 四条含归档澄清线程 + 上游全文）。"""
+    sol = solution if solution is not None else _require_solution(owner_id, solution_id)
+    doc_rows = rows if rows is not None else document_store.list_documents(owner_id, solution_id)
+    contents = _contents_of(doc_rows)
+    clarify_threads = _all_clarify_threads(owner_id, solution_id)
+    return {
+        "summary": sol.summary,
+        "requirements": str(sol.quick_requirements or ""),
+        "product_name": sol.quick_product_name,
+        "history": clarify_threads.get(_REQUIREMENT_STAGE) or None,
+        "clarify_threads": clarify_threads,
+        "prd_content": _picked_prd(contents, sol),
+        "api_docs_content": _picked_api_docs(contents, sol),
+    }
+
+
+def _api_docs_inputs(owner_id: int, solution_id: int) -> dict[str, Any]:
+    """接口文档的上游：PRD（必填）+ 方案级共享上下文。"""
+    rows = document_store.list_documents(owner_id, solution_id)
     solution = _require_solution(owner_id, solution_id)
+    contents = _contents_of(rows)
     prd = _picked_prd(contents, solution)
     if not prd:
         raise AppError(
             ErrorCode.INVALID_REQUEST,
-            f"{label}缺少上游 PRD：库里没有 PRD 当前版本，方案上也没有保存的 PRD 材料。"
+            f"接口文档生成缺少上游 PRD：库里没有 PRD 当前版本，方案上也没有保存的 PRD 材料。"
             f"{_SAVE_MATERIAL_HINT}",
         )
-    return prd
+    return _shared_solution_inputs(owner_id, solution_id, rows=rows, solution=solution)
 
 
 def _prompts_inputs(owner_id: int, solution_id: int) -> dict[str, Any]:
-    """提示词的上游：PRD 与接口文档两份，各自独立解析。
-
-    接口文档是**可选**材料（「我有 PRD」入口就只有 PRD），缺了按「只有 PRD」处理；
-    PRD 缺了则没有可写的提示词，直接 400。
-    """
-    contents = _document_contents(owner_id, solution_id)
+    """提示词的上游：PRD（必填）+ 接口文档（可选）+ 方案级共享上下文。"""
+    rows = document_store.list_documents(owner_id, solution_id)
     solution = _require_solution(owner_id, solution_id)
+    contents = _contents_of(rows)
     prd = _picked_prd(contents, solution)
     if not prd:
         raise AppError(
@@ -231,11 +247,7 @@ def _prompts_inputs(owner_id: int, solution_id: int) -> dict[str, Any]:
             "提示词生成缺少上游 PRD：库里没有 PRD 当前版本，方案上也没有保存的 PRD 材料。"
             f"{_SAVE_MATERIAL_HINT}",
         )
-    return {
-        "prd_content": prd,
-        # 可选材料：取不到就是空串，生成按「只有 PRD」处理（与从前口径一致）
-        "api_docs_content": _picked_api_docs(contents, solution),
-    }
+    return _shared_solution_inputs(owner_id, solution_id, rows=rows, solution=solution)
 
 
 def _review_inputs(
@@ -272,27 +284,15 @@ def _review_inputs(
             "请先生成这一份文档，再来审阅页重审。",
         )
 
-    inputs: dict[str, Any] = {
-        "document": document,
-        # 当前版本的待确认清单：重审要读它才判得出「清单漏登记」，也才分得清
-        # 「已登记过的不算缺陷」（ADR 0003 的「两时点两套口径」）。
-        "pending_items": _pending_items_of(rows, kind),
-    }
-    if kind == "prd":
-        # 需求输入整条链路都可能为空（导入的历史方案）：给了就用，没给就留空降级
-        history = _thread_history(owner_id, solution_id, _REQUIREMENT_STAGE)
-        inputs.update(
-            {
-                "summary": solution.summary,
-                "requirements": str(solution.quick_requirements or ""),
-                "product_name": solution.quick_product_name,
-                "history": history or None,
-            }
-        )
-    else:
-        inputs["prd_content"] = _picked_prd(contents, solution)
-        if kind == "prompts":
-            inputs["api_docs_content"] = _picked_api_docs(contents, solution)
+    inputs = _shared_solution_inputs(owner_id, solution_id, rows=rows, solution=solution)
+    inputs.update(
+        {
+            "document": document,
+            # 当前版本的待确认清单：重审要读它才判得出「清单漏登记」，也才分得清
+            # 「已登记过的不算缺陷」（ADR 0003 的「两时点两套口径」）。
+            "pending_items": _pending_items_of(rows, kind),
+        }
+    )
     return inputs
 
 
@@ -332,41 +332,32 @@ def _fix_inputs(
     # 好让门口就 400，而不是等任务跑起来、模型都调完了才发现不该修。
     conclusion_to_review(conclusion, label=label)
 
-    inputs: dict[str, Any] = {
-        "document": document,
-        "review_conclusion": conclusion,
-        # 修复提示词里要摆出「已经登记过哪些」：否则模型会把同一条再登记一遍，
-        # 或者更糟——拿一个像样的默认值把「缺」填上（见 DOC_FIX_PROMPT 的硬约束）。
-        "pending_items": _pending_items_of(rows, kind),
-    }
-    if kind == "prd":
-        # PRD 的上下文窗口：结构化摘要 / 自由文本需求 + 两条澄清线程 + 当前正文 + 结论。
-        # 需求输入整条链路都可能为空（导入的历史方案），给了就用、没给由提示词显式降级。
-        inputs.update(
-            {
-                "summary": solution.summary,
-                "requirements": str(solution.quick_requirements or ""),
-                "product_name": solution.quick_product_name,
-                "history": _thread_history(owner_id, solution_id, _REQUIREMENT_STAGE) or None,
-                "clarify_history": _thread_history(owner_id, solution_id, "prd-clarify") or None,
-            }
+    if kind != "prd" and not _picked_prd(contents, solution):
+        raise AppError(
+            ErrorCode.INVALID_REQUEST,
+            f"{label}修复缺少上游 PRD：库里没有 PRD 当前版本，方案上也没有保存的 PRD 材料。"
+            f"{_SAVE_MATERIAL_HINT}",
         )
-    else:
-        prd = _picked_prd(contents, solution)
-        if not prd:
-            raise AppError(
-                ErrorCode.INVALID_REQUEST,
-                f"{label}修复缺少上游 PRD：库里没有 PRD 当前版本，方案上也没有保存的 PRD 材料。"
-                f"{_SAVE_MATERIAL_HINT}",
+
+    inputs = _shared_solution_inputs(owner_id, solution_id, rows=rows, solution=solution)
+    inputs.update(
+        {
+            "document": document,
+            "review_conclusion": conclusion,
+            # 修复提示词里要摆出「已经登记过哪些」：否则模型会把同一条再登记一遍，
+            # 或者更糟——拿一个像样的默认值把「缺」填上（见 DOC_FIX_PROMPT 的硬约束）。
+            "pending_items": _pending_items_of(rows, kind),
+            "clarify_history": (inputs.get("clarify_threads") or {}).get(
+                _CLARIFY_STAGES[kind]
             )
-        inputs["prd_content"] = prd
-        if kind == "prompts":
-            inputs["api_docs_content"] = _picked_api_docs(contents, solution)
+            or None,
+        }
+    )
     return inputs
 
 
 def _prd_inputs(owner_id: int, solution_id: int) -> dict[str, Any]:
-    """PRD 的上游：结构化摘要 / 自由文本需求 + 需求澄清历史。"""
+    """PRD 的上游：结构化摘要 / 自由文本需求 + 全部澄清历史（含已归档）。"""
     solution = _require_solution(owner_id, solution_id)
     requirements = str(solution.quick_requirements or "")
     if not solution.summary and not requirements.strip():
@@ -375,14 +366,7 @@ def _prd_inputs(owner_id: int, solution_id: int) -> dict[str, Any]:
             "PRD 生成缺少需求输入：方案上既没有结构化摘要，也没有自由文本需求。"
             "请先填写需求后再生成。",
         )
-    history = _thread_history(owner_id, solution_id, _REQUIREMENT_STAGE)
-    return {
-        "summary": solution.summary,
-        "requirements": requirements,
-        "product_name": solution.quick_product_name,
-        # 结构化摘要里也可能带产品名：摘要是权威，这里只把方案上的那一列递过去
-        "history": history or None,
-    }
+    return _shared_solution_inputs(owner_id, solution_id, solution=solution)
 
 
 def _clarify_history(owner_id: int, solution_id: int, doc_kind: str | None) -> list[dict[str, Any]]:
@@ -438,6 +422,20 @@ def _thread_history(owner_id: int, solution_id: int, stage: str) -> list[dict[st
     with session_scope() as session:
         turns = ChatTurnRepository(session).list_thread(owner_id, solution_id, stage)
         return [to_history_item(turn) for turn in turns]
+
+
+def _all_clarify_threads(owner_id: int, solution_id: int) -> dict[str, list[dict[str, Any]]]:
+    """一次读取某方案全部四条澄清线程（**含已归档轮次**），供全管线共享前缀使用（#105）。"""
+    with session_scope() as session:
+        turns = ChatTurnRepository(session).list_all(
+            owner_id, solution_id, include_archived=True
+        )
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for turn in turns:
+        stage = str(turn.stage or "")
+        if stage in CLARIFY_THREAD_ORDER:
+            grouped.setdefault(stage, []).append(to_history_item(turn))
+    return {stage: grouped[stage] for stage in CLARIFY_THREAD_ORDER if stage in grouped}
 
 
 def _document_contents(owner_id: int, solution_id: int) -> dict[str, str]:

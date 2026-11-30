@@ -150,15 +150,21 @@ async def _total_deadline(seconds: float) -> AsyncIterator[None]:
         raise CallTimeoutError(seconds) from exc
 
 
-def _chunk_usage(chunk: AIMessageChunk | None) -> tuple[int, int]:
-    """从最后一块里取 token 用量，返回 `(输入, 输出)`；没带用量时返回 `(0, 0)`。
+def _chunk_usage(chunk: AIMessageChunk | None) -> tuple[int, int, int]:
+    """从最后一块里取 token 用量，返回 `(输入, 输出, 命中缓存输入)`；没带用量时返回 `(0, 0, 0)`。
 
-    `usage_metadata` 是三家供应商的统一字段（方舟封装在 `ark_llm` 里做过映射，
-    openai / anthropic 的 LangChain 集成末帧自带）。取不到不算异常：部分流式集成
-    默认不回吐用量，此时这次调用仍会按「零 token」计入次数与耗时。
+    `usage_metadata` 是各家供应商的统一字段（方舟封装在 `llm_factory` 里做过映射，
+    OpenAI / Anthropic / Gemini 的 LangChain 集成末帧自带）。命中服务端 KV / 前缀缓存的
+    输入 token 统一读 `input_token_details.cache_read`（#105 / ADR 0005）。
     """
     meta = getattr(chunk, "usage_metadata", None) or {}
-    return int(meta.get("input_tokens") or 0), int(meta.get("output_tokens") or 0)
+    details = meta.get("input_token_details")
+    cached = int(details.get("cache_read") or 0) if isinstance(details, dict) else 0
+    return (
+        int(meta.get("input_tokens") or 0),
+        int(meta.get("output_tokens") or 0),
+        max(0, cached),
+    )
 
 
 def _check_budget(messages: list[BaseMessage]) -> None:
@@ -296,10 +302,11 @@ async def _astream_chunks(
         # 成功路径（含「成功但被截断」）：先计量再查截断——
         # 被截断的这次调用照样烧了 token，不该因为它随后抛错就漏记。
         if meter is not None:
-            input_tokens, output_tokens = _chunk_usage(last_chunk)
+            input_tokens, output_tokens, cached_input_tokens = _chunk_usage(last_chunk)
             meter.record(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                cached_input_tokens=cached_input_tokens,
                 duration_ms=_elapsed_ms(started_at),
             )
         if last_chunk is not None:

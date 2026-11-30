@@ -63,6 +63,7 @@ class JobAttemptRepository:
         error_summary: str = "",
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
+        cached_input_tokens: int = 0,
         duration_ms: int = 0,
         created_at: str | None = None,
     ) -> JobAttempt:
@@ -88,6 +89,7 @@ class JobAttemptRepository:
             error_summary=error_summary,
             prompt_tokens=int(prompt_tokens or 0),
             completion_tokens=int(completion_tokens or 0),
+            cached_input_tokens=int(cached_input_tokens or 0),
             duration_ms=int(duration_ms or 0),
             created_at=created_at or utc_now_text(),
         )

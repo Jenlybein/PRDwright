@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Mapping
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
@@ -36,6 +36,10 @@ from backend.services.doc_skeleton import (
     sections_field_of,
     split_sections,
     strip_heading,
+)
+from backend.services.document_products import (
+    SolutionContext,
+    build_shared_prefix_messages,
 )
 from backend.services.llm_factory import StreamingChatModel
 from backend.services.llm_utils import extract_json_object
@@ -214,6 +218,10 @@ class ProductContext:
     label: str
     writing_rules: str = ""
     upstream: str = ""
+    # 全管线共享前缀（#105 / ADR 0005）：传入时，审核 / 改写 / 修复均以
+    # `[部署级 System, 方案级 Human, 本次任务 Human]` 组装消息，保证前缀逐字一致。
+    solution_context: SolutionContext | None = None
+    skill_artifacts: Mapping[str, str] | None = None
 
 
 def review_messages(
@@ -224,39 +232,36 @@ def review_messages(
     section_titles: str = "",
     pending_section: str = "",
     doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
+    skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage] | None:
     """组装整篇审核的消息；正文为空时返回 `None`（无可审核的内容）。
 
-    Args:
-        document: 待审正文。
-        writing_rules: 产出规范。
-        requirements: 上游材料（**调用方应先骨架化**，否则这次调用的 prefill 会很贵）。
-        section_titles: 本文档的章节标题清单，作为审核 `where` 的取值域。
-            留空时提示词里那一节会写成「（未能识别章节）」，模型仍可判定，
-            只是后续无法定位到具体章节、只能退回整篇重写。
-        pending_section: **两个时点的开关**。生成链路填空串（那一态里既没有第六类
-            「清单漏登记」，也没有清单——那时清单还没抽出来）；重审与修复后的重审填
-            `render_pending_section(当前版本清单)`，六类全开。同一套解析，提示词只有一份，
-            见 `review_defects` 的模块说明。
-        doc_kind: 产物种类，用于取**按产物补充的判定口径**（见 `render_product_rules`）。
-            留空等于「本产物没有额外口径」——三份产物共用的六类是底线，专属例外只在该产物上生效。
+    传入 `solution_context` 时走三段式全管线共享前缀（`messages[0]` 部署级 +
+    `messages[1]` 方案级 + `messages[2]` 评审指令与待审正文）；未传入时保留既有
+    两段式形态，兼容直接调本函数的纯单测。
     """
     text = (document or "").strip()
     if not text:
         return None
-    return _build_messages(
-        DOC_REVIEW_SYSTEM_PROMPT,
-        DOC_REVIEW_PROMPT.format(
-            writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
-            requirements=requirements or "（未提供上游材料）",
-            section_titles=section_titles.strip() or "（未能识别章节标题，无法定位的问题请写空串）",
-            document=text,
-            # 五类判据与 PRD 单章审核同一份生成点（见 `review_defects.render_category_rules`）
-            category_rules=render_category_rules(),
-            product_rules=render_product_rules(doc_kind),
-            pending_section=pending_section,
-        ),
+    user_body = DOC_REVIEW_PROMPT.format(
+        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        requirements=requirements or "（未提供上游材料）",
+        section_titles=section_titles.strip() or "（未能识别章节标题，无法定位的问题请写空串）",
+        document=text,
+        category_rules=render_category_rules(),
+        product_rules=render_product_rules(doc_kind),
+        pending_section=pending_section,
     )
+    if solution_context is not None and doc_kind:
+        task_prompt = f"{DOC_REVIEW_SYSTEM_PROMPT}\n\n{user_body}"
+        return build_shared_prefix_messages(
+            doc_kind,
+            solution_context,
+            task_prompt=task_prompt,
+            artifacts=skill_artifacts,
+        )
+    return _build_messages(DOC_REVIEW_SYSTEM_PROMPT, user_body)
 
 
 def parse_review_text(raw: str, *, allow_missing_pending: bool = False) -> DocumentReviewResult:
@@ -340,17 +345,25 @@ def rewrite_whole_document_messages(
     document: str,
     review: DocumentReviewResult,
     writing_rules: str,
+    doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
+    skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
     """组装「按审核问题重写全文」的消息。"""
-    return _build_messages(
-        _REWRITE_SYSTEM_PROMPT,
-        DOC_REWRITE_PROMPT.format(
-            issues=review.issues_text(),
-            instruction=review.instruction or "按问题清单逐条修正",
-            writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
-            document=document,
-        ),
+    body = DOC_REWRITE_PROMPT.format(
+        issues=review.issues_text(),
+        instruction=review.instruction or "按问题清单逐条修正",
+        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        document=document,
     )
+    if solution_context is not None and doc_kind:
+        return build_shared_prefix_messages(
+            doc_kind,
+            solution_context,
+            task_prompt=f"{_REWRITE_SYSTEM_PROMPT}\n\n{body}",
+            artifacts=skill_artifacts,
+        )
+    return _build_messages(_REWRITE_SYSTEM_PROMPT, body)
 
 
 def section_rewrite_messages(
@@ -359,24 +372,27 @@ def section_rewrite_messages(
     section_text: str,
     review: DocumentReviewResult,
     writing_rules: str,
+    doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
+    skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
-    """组装「只重写某一节」的消息。
-
-    与 `rewrite_whole_document_messages` 的差别只有一处：这里喂的是**那一节**而不是
-    整篇，也只要求输出那一节。输出量因此从「整篇」降到「一节」——这是整条链路里
-    最贵的一次调用（`DOC_REWRITE_PROMPT` 要求整篇重吐），也是省时的主要来源。
-    """
-    return _build_messages(
-        _REWRITE_SYSTEM_PROMPT,
-        DOC_SECTION_REWRITE_PROMPT.format(
-            issues=review.issues_text(),
-            instruction=review.instruction or "按问题清单逐条修正",
-            section_heading=section_heading,
-            section_text=section_text or "（该节当前没有内容）",
-            writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
-            pending_spec=render_spec(),
-        ),
+    """组装「只重写某一节」的消息。"""
+    body = DOC_SECTION_REWRITE_PROMPT.format(
+        issues=review.issues_text(),
+        instruction=review.instruction or "按问题清单逐条修正",
+        section_heading=section_heading,
+        section_text=section_text or "（该节当前没有内容）",
+        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        pending_spec=render_spec(),
     )
+    if solution_context is not None and doc_kind:
+        return build_shared_prefix_messages(
+            doc_kind,
+            solution_context,
+            task_prompt=f"{_REWRITE_SYSTEM_PROMPT}\n\n{body}",
+            artifacts=skill_artifacts,
+        )
+    return _build_messages(_REWRITE_SYSTEM_PROMPT, body)
 
 
 def fix_messages(
@@ -386,35 +402,28 @@ def fix_messages(
     writing_rules: str,
     upstream: str,
     pending_items: list[dict[str, Any]] | None = None,
+    doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
+    skill_artifacts: Mapping[str, str] | None = None,
 ) -> list[BaseMessage]:
-    """组装「按审核结论修复全文」的消息（`review_fix` 任务的重写那一步）。
-
-    与 `rewrite_whole_document_messages` 的差别只有一处：这里多喂一节**上游材料全文**。
-    生成链路的改写发生在「刚写完、上游就在手边」的时刻；修复则可能发生在几天后，
-    模型手里只剩这一版正文与一条结论——看不见上游，它就会照着结论凭空补，
-    而那正是审核要抓的「编造」。上游因此整段注入，**不走**审核侧那份骨架
-    （骨架是为了省 prefill，代价是丢掉散文里的事实）。
-
-    Args:
-        document: 上一版全文（被修的那一版，含各级标题）。
-        review: 由**落库的结论**还原出的判定（见 `conclusion_to_review`）。
-        writing_rules: 该产物的产出规范（技能包整段注入）。
-        upstream: 上游材料全文（按目标产物拼，见 `document_service._product_context`）。
-        pending_items: 当前版本的待确认清单。摆出来是为了「已经登记过的不再重复登记」——
-            修复最容易出的错不是漏写，而是顺手再登记一遍，让用户面对两份重叠的清单。
-    """
-    return _build_messages(
-        _REWRITE_SYSTEM_PROMPT,
-        DOC_FIX_PROMPT.format(
-            issues=review.issues_text(),
-            instruction=review.instruction or "按问题清单逐条修正",
-            upstream=upstream or "（未提供上游材料，仅依据当前正文与产出规范修复）",
-            writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
-            document=document,
-            pending_spec=render_spec(),
-            pending_list=render_pending_list(pending_items),
-        ),
+    """组装「按审核结论修复全文」的消息（`review_fix` 任务的重写那一步）。"""
+    body = DOC_FIX_PROMPT.format(
+        issues=review.issues_text(),
+        instruction=review.instruction or "按问题清单逐条修正",
+        upstream=upstream or "（未提供上游材料，仅依据当前正文与产出规范修复）",
+        writing_rules=writing_rules or "（未提供产出规范，按通用规范核对）",
+        document=document,
+        pending_spec=render_spec(),
+        pending_list=render_pending_list(pending_items),
     )
+    if solution_context is not None and doc_kind:
+        return build_shared_prefix_messages(
+            doc_kind,
+            solution_context,
+            task_prompt=f"{_REWRITE_SYSTEM_PROMPT}\n\n{body}",
+            artifacts=skill_artifacts,
+        )
+    return _build_messages(_REWRITE_SYSTEM_PROMPT, body)
 
 
 def conclusion_to_review(
@@ -687,6 +696,9 @@ async def _stream_whole_rewrite(
     doc_type: str,
     label: str,
     outcome: ReviewOutcome,
+    doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
+    skill_artifacts: Mapping[str, str] | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """整篇重写一次（改造前的原行为，现在是分节改写的兜底路径）。
 
@@ -700,7 +712,12 @@ async def _stream_whole_rewrite(
         async for delta in astream_text(
             llm,
             rewrite_whole_document_messages(
-                document=document, review=review, writing_rules=writing_rules
+                document=document,
+                review=review,
+                writing_rules=writing_rules,
+                doc_kind=doc_kind,
+                solution_context=solution_context,
+                skill_artifacts=skill_artifacts,
             ),
         ):
             chunks.append(delta)
@@ -759,6 +776,9 @@ async def _stream_section_rewrites(
     doc_type: str,
     label: str,
     outcome: ReviewOutcome,
+    doc_kind: str = "",
+    solution_context: SolutionContext | None = None,
+    skill_artifacts: Mapping[str, str] | None = None,
 ) -> AsyncIterator[StreamEvent]:
     """按计划逐节重写，拼回全文后整段覆盖。
 
@@ -792,6 +812,9 @@ async def _stream_section_rewrites(
                     section_text=target.body,
                     review=scoped,
                     writing_rules=writing_rules,
+                    doc_kind=doc_kind,
+                    solution_context=solution_context,
+                    skill_artifacts=skill_artifacts,
                 ),
             ):
                 chunks.append(delta)
@@ -838,6 +861,9 @@ async def _stream_section_rewrites(
             doc_type=doc_type,
             label=label,
             outcome=outcome,
+            doc_kind=doc_kind,
+            solution_context=solution_context,
+            skill_artifacts=skill_artifacts,
         ):
             yield event
         return
@@ -860,6 +886,9 @@ async def _stream_section_rewrites(
             doc_type=doc_type,
             label=label,
             outcome=outcome,
+            doc_kind=doc_kind,
+            solution_context=solution_context,
+            skill_artifacts=skill_artifacts,
         ):
             yield event
         return
@@ -926,6 +955,8 @@ async def stream_review_and_rewrite(
         requirements=context.upstream,
         section_titles=section_titles,
         doc_kind=context.doc_kind,
+        solution_context=context.solution_context,
+        skill_artifacts=context.skill_artifacts,
     )
     if messages is None:
         # 正文为空：没什么可审的。给一条「没审成」的结论收场（不写一条「通过」——
@@ -980,6 +1011,9 @@ async def stream_review_and_rewrite(
             doc_type=doc_type,
             label=label,
             outcome=outcome,
+            doc_kind=context.doc_kind,
+            solution_context=context.solution_context,
+            skill_artifacts=context.skill_artifacts,
         ):
             yield event
     else:
@@ -992,6 +1026,9 @@ async def stream_review_and_rewrite(
             doc_type=doc_type,
             label=label,
             outcome=outcome,
+            doc_kind=context.doc_kind,
+            solution_context=context.solution_context,
+            skill_artifacts=context.skill_artifacts,
         ):
             yield event
 
@@ -1045,6 +1082,8 @@ async def stream_review_only(
         section_titles=section_titles,
         pending_section=render_pending_section(pending_items),
         doc_kind=context.doc_kind,
+        solution_context=context.solution_context,
+        skill_artifacts=context.skill_artifacts,
     )
     if messages is None:
         raise AppError(ErrorCode.INVALID_REQUEST, "这份文档还没有正文，无法重新审核")
