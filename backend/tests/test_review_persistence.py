@@ -88,10 +88,10 @@ class RoutingDocLLM:
         self._cursors = {"document": 0, "review": 0, "rewrite": 0}
 
     def _role(self, messages: list[BaseMessage]) -> str:
-        system = str(messages[0].content)
-        if _REVIEW_MARKER in system:
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        if _REVIEW_MARKER in role_text:
             return "review"
-        if _REWRITE_MARKER in system:
+        if _REWRITE_MARKER in role_text:
             return "rewrite"
         return "document"
 

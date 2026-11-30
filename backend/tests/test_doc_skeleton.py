@@ -1,7 +1,7 @@
-"""骨架化与分节切分的行为测试。
+"""Markdown 标题抽取与分节切分 / 拼回的行为测试。
 
-这些用例钉住的是「压缩到什么程度才算够用」：骨架不是越短越好——丢了可核对的
-事实，审核会反过来误报「覆盖缺失」，然后触发一轮本不必要的改写。
+自票 #105（ADR 0005）起，审核改为复用全管线共享前缀的上游全文，`skeletonize()` 已退役；
+本文件保留对标题抽取、分节切分、`where` 归一化定位与去重标题的回归守卫。
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from backend.services.doc_skeleton import (
     join_sections,
     normalize_heading,
     resolve_where,
-    skeletonize,
     split_sections,
     strip_heading,
 )
@@ -32,8 +31,7 @@ _SAMPLE = (
     "- 可用性 99.9%\n"
     "- 支持 1000 并发\n"
     "\n"
-    "这是一段没有任何数字的说明性文字，它只是把上面的内容换个说法复述了一遍，"
-    "对审核没有任何新增信息，应该被丢掉。\n"
+    "这是一段没有任何数字的说明性文字。\n"
     "\n"
     "```json\n"
     "{\n"
@@ -42,47 +40,6 @@ _SAMPLE = (
     "}\n"
     "```\n"
 )
-
-
-def test_skeleton_keeps_checkable_facts() -> None:
-    """编号 / 路径 / 数字这些「可核对的事实」一个都不能丢。"""
-    result = skeletonize(_SAMPLE)
-    for fact in (
-        "# 演示产品 接口文档",
-        "## 2. 接口列表",
-        "F-01",
-        "/api/v1/login",
-        "200ms",
-        "99.9%",
-        "1000 并发",
-    ):
-        assert fact in result, f"骨架丢了可核对的事实：{fact}"
-
-
-def test_skeleton_drops_verbose_prose_and_code_bodies() -> None:
-    """无数字的复述性散文与代码块体是压缩的主要来源。"""
-    result = skeletonize(_SAMPLE)
-    assert "说明性文字" not in result
-    assert "换个说法复述" not in result
-    # 代码块只留围栏首行，块体（含这段 JSON 的特征串）整体丢弃
-    assert '"very": "long"' not in result
-    assert "```json" in result
-    assert len(result) < len(_SAMPLE) * 0.6
-
-
-def test_skeleton_truncates_and_marks_omission() -> None:
-    """截断时必须显式写出省略了多少——否则审核会以为文档就这么短。"""
-    long_doc = "\n".join(f"- 第 {index} 条条目" for index in range(3000))
-    result = skeletonize(long_doc, max_chars=500)
-    assert len(result) < 900
-    assert "骨架已截断" in result
-    assert "未展示" in result
-
-
-def test_skeleton_of_empty_text_is_explicit() -> None:
-    """空输入返回显式说明而不是空串：提示词里留空会被读成「没有上游材料」。"""
-    assert skeletonize("").startswith("（")
-    assert skeletonize("   \n  ") != ""
 
 
 def test_extract_headings_limits_level() -> None:

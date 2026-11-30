@@ -123,7 +123,8 @@ def _ark_usage_metadata(usage: Any) -> dict[str, Any] | None:
     """把方舟的 `CompletionUsage` 映射成 LangChain 的 `usage_metadata`。
 
     LangChain 的 openai / anthropic 集成统一用 `input_tokens` / `output_tokens` /
-    `total_tokens` 这套键名，方舟侧转成同一种形状，上游（`stream_reply`）就只需认一种。
+    `total_tokens` 及 `input_token_details.cache_read` 这套键名，方舟侧转成同一种形状，
+    上游（`stream_reply`）就只需认一种。
     字段缺失时返回 `None`——「没给用量」与「用量为零」是两回事，前者不该被记成一次零消耗。
     """
     if usage is None:
@@ -135,11 +136,20 @@ def _ark_usage_metadata(usage: Any) -> dict[str, Any] | None:
     input_tokens = int(prompt_tokens or 0)
     output_tokens = int(completion_tokens or 0)
     total_tokens = getattr(usage, "total_tokens", None)
-    return {
+    meta: dict[str, Any] = {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "total_tokens": int(total_tokens) if total_tokens is not None else input_tokens + output_tokens,
     }
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached_tokens = getattr(details, "cached_tokens", None) if details is not None else None
+    if cached_tokens is None and isinstance(details, dict):
+        cached_tokens = details.get("cached_tokens")
+    if cached_tokens is None:
+        cached_tokens = getattr(usage, "cached_tokens", None)
+    if cached_tokens is not None:
+        meta["input_token_details"] = {"cache_read": max(0, int(cached_tokens or 0))}
+    return meta
 
 
 def _message_to_ark(message: BaseMessage) -> dict[str, Any]:
@@ -396,6 +406,7 @@ def _build_openai_compatible(
         api_key=api_key,
         temperature=temperature,
         max_tokens=spec.max_tokens,
+        stream_usage=True,
         **extra,
     )
 
@@ -407,15 +418,32 @@ def _build_anthropic(
 
     超时参数名是 `default_request_timeout`（不是 `request_timeout`）——
     写错不会报错，只会静默退回 SDK 默认的 600 秒。
+    共享前缀消息在流式发送前自动挂部署级与方案级 `cache_control: ephemeral` 断点（#105）。
     """
     from langchain_anthropic import ChatAnthropic
+
+    from backend.services.document_products import apply_anthropic_cache_control
+
+    class _CachingChatAnthropic(ChatAnthropic):
+        async def _astream(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> AsyncIterator[ChatGenerationChunk]:
+            marked = apply_anthropic_cache_control(messages)
+            async for chunk in super()._astream(
+                marked, stop=stop, run_manager=run_manager, **kwargs
+            ):
+                yield chunk
 
     extra: dict[str, Any] = {"max_retries": 0}
     if spec.base_url:
         extra["base_url"] = spec.base_url
     if timeout is not None:
         extra["default_request_timeout"] = timeout
-    return ChatAnthropic(
+    return _CachingChatAnthropic(
         model=spec.model,
         api_key=api_key,
         temperature=temperature,

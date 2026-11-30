@@ -134,9 +134,9 @@ class FakeLLM:
         self.reviewer_prompts: list[str] = []
 
     async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
-        system = str(messages[0].content)
-        prompt = str(messages[-1].content)
-        reviewing = _DOC_REVIEW_MARKER in system or _PRD_REVIEW_MARKER in system
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        prompt = "\n\n".join(str(msg.content) for msg in messages[1:])
+        reviewing = _DOC_REVIEW_MARKER in role_text or _PRD_REVIEW_MARKER in role_text
         if reviewing:
             self.reviewer_calls += 1
             self.reviewer_prompts.append(prompt)

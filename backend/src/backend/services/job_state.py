@@ -260,6 +260,7 @@ class FinishPayload:
     pending_items: list[dict[str, Any]] | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_input_tokens: int = 0
     duration_ms: int = 0
     # 「有内容可用但不完整」（票 #85）。与终态同一条语句落库。
     partial: bool = False
@@ -656,6 +657,7 @@ def _record_attempt(
         summary = _sanitize_summary(error_message)
     prompt_tokens = payload.prompt_tokens if payload else 0
     completion_tokens = payload.completion_tokens if payload else 0
+    cached_input_tokens = payload.cached_input_tokens if payload else 0
     duration_ms = payload.duration_ms if payload else 0
 
     repo = JobAttemptRepository(session)
@@ -669,6 +671,7 @@ def _record_attempt(
                     error_summary=summary,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
+                    cached_input_tokens=cached_input_tokens,
                     duration_ms=duration_ms,
                 )
         except Exception:  # noqa: BLE001 - 审计写失败不许把已成功的生成判死

@@ -45,6 +45,7 @@ from typing import Iterable, Iterator
 
 from backend.core.contracts import StreamEvent
 from backend.services.doc_skeleton import normalize_heading
+from backend.services.document_products import PRODUCT_SPECS
 
 logger = logging.getLogger(__name__)
 
@@ -52,43 +53,14 @@ logger = logging.getLogger(__name__)
 # 大纲里的未决项必须用它，界面与正文才是一套口径（「待定」「缺失」这类变体一律不用）。
 PENDING_MARK = "待确认"
 
-# 产物显示名（只用于大纲标题；不参与事件字段）
-_KIND_LABELS: dict[str, str] = {
-    "prd": "PRD",
-    "api_docs": "接口文档",
-    "prompts": "提示词套件",
-}
+# 产物显示名、默认骨架与每节关键词统一取自文档规格登记表（#105），不再多处手抄。
+_KIND_LABELS: dict[str, str] = {kind: spec.label for kind, spec in PRODUCT_SPECS.items()}
+API_DOCS_STRUCTURE: tuple[str, ...] = PRODUCT_SPECS["api_docs"].outline_structure
+PROMPTS_STRUCTURE: tuple[str, ...] = PRODUCT_SPECS["prompts"].outline_structure
 
-# 结构骨架：接口文档与提示词套件的输出要求。
-#
-# ⚠️ 这两份元组是**提示词里「输出要求」那一节的目录**，不是另起一套口径：
-# `tests/test_doc_outline.py` 有一条守卫逐项断言它们在对应的生成提示词 / 技能包文本里
-# 真的存在。改输出要求时这里要一起改，否则大纲会预报出产物里没有的节。
-API_DOCS_STRUCTURE: tuple[str, ...] = ("概述", "错误码约定", "接口列表", "数据模型", "附录")
-PROMPTS_STRUCTURE: tuple[str, ...] = (
-    "提示词设计原则",
-    "提示词清单",
-    "变量约定",
-    "调优建议",
-)
-
-# 每节的关键词：判定「上游这一行属于哪一节」。
-# 只做归类，不做改写——命中的行原样成为大纲条目。
-#
-# ⚠️ 别往里塞过泛的字（`页` / `用` / `值`）：它们会把「分页上限」判成「附录」、
-# 把「用户登录」判成「概述」，越是常见的字越容易把条目抢到错的节上。
 _SECTION_HINTS: dict[str, tuple[str, ...]] = {
-    # --- 接口文档 ---
-    "概述": ("概述", "定位", "背景", "目标", "用户", "平台", "产品", "风格"),
-    "错误码约定": ("错误", "异常", "失败", "校验", "错误码"),
-    "接口列表": ("接口", "api", "登录", "注册", "查询", "创建", "导出", "上传", "列表", "功能"),
-    "数据模型": ("数据", "字段", "实体", "模型", "表", "分类", "金额"),
-    "附录": ("分页", "时间", "格式", "约束", "兼容", "性能", "安全", "上限"),
-    # --- 提示词套件 ---
-    "提示词设计原则": ("原则", "设计", "约束", "目标", "用户", "场景", "风格", "背景"),
-    "提示词清单": ("场景", "功能", "流程", "接口", "页面", "api", "创建", "列表", "登录"),
-    "变量约定": ("变量", "字段", "占位", "参数"),
-    "调优建议": ("调优", "风险", "问题", "限制", "性能", "建议", "兼容"),
+    **PRODUCT_SPECS["api_docs"].outline_hints,
+    **PRODUCT_SPECS["prompts"].outline_hints,
 }
 
 # 需求摘要的**字段名 → PRD 章节**：JSON 上游靠路径归类，不靠猜正文的措辞。
@@ -112,16 +84,7 @@ _INTERFACE_LINE_RE = re.compile(
     r"(?:\bF-?\d+\b|(?:GET|POST|PUT|PATCH|DELETE)\s+/|\b/api/v?\d*/)", re.IGNORECASE
 )
 
-# PRD 的模板章节没有固定关键词表，按章节名归一到一组提示词。
-# 归一用 `doc_skeleton.normalize_heading`（去 `#`、去前导序号、去标点、转小写）。
-_PRD_SECTION_HINTS: dict[str, tuple[str, ...]] = {
-    "产品概述": ("产品", "名称", "目标", "用户", "平台", "背景", "问题"),
-    "功能需求": ("功能", "mvp", "需求", "能力", "特性", "p0", "p1", "p2"),
-    "页面设计": ("页面", "界面", "流程", "交互", "状态", "页"),
-    "技术规格": ("技术", "架构", "依赖", "存储", "数据库", "接口", "实现", "鉴权"),
-    "非功能需求": ("性能", "安全", "兼容", "可用", "合规", "并发", "秒", "指标"),
-    "项目范围": ("范围", "scope", "不做", "边界", "里程碑", "计划", "交付"),
-}
+_PRD_SECTION_HINTS: dict[str, tuple[str, ...]] = dict(PRODUCT_SPECS["prd"].outline_hints)
 
 # 每节最多几条锚点：再多就不是「先定了哪些结构」，而是一份摘要。
 # 取 6 是为了让**两份上游材料**（提示词的 PRD + 接口文档）在一节里都还有位置：
@@ -383,11 +346,8 @@ def outline_events(
 
 def _default_structure(doc_kind: str) -> tuple[str, ...]:
     """取该产物的默认骨架；未知产物类型返回空（调用方随之降级）。"""
-    if doc_kind == "api_docs":
-        return API_DOCS_STRUCTURE
-    if doc_kind == "prompts":
-        return PROMPTS_STRUCTURE
-    return ()
+    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
+    return spec.outline_structure if spec is not None else ()
 
 
 def _source_note(doc_kind: str, *, has_secondary: bool) -> str:
@@ -420,11 +380,8 @@ def _assign_anchors(
     """
     sections = tuple(skeleton)
     hints = _hints_for(doc_kind, sections)
-    # 接口条目该落到哪一节：接口文档是「接口清单」，提示词套件是「提示词清单」
-    interface_section = {
-        "api_docs": "接口列表",
-        "prompts": "提示词清单",
-    }.get(doc_kind, "")
+    spec = PRODUCT_SPECS.get(doc_kind)  # type: ignore[arg-type]
+    interface_section = (spec.outline_interface_section or "") if spec is not None else ""
 
     assigned: dict[str, list[str]] = {section: [] for section in sections}
     pairs = _candidate_pairs(upstream) + _candidate_pairs(secondary)

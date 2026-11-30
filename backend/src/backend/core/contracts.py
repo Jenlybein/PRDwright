@@ -158,6 +158,7 @@ class StepUsage(BaseModel):
     )
     prompt_tokens: int = Field(default=0, description="输入 token 累计")
     completion_tokens: int = Field(default=0, description="输出 token 累计")
+    cached_input_tokens: int = Field(default=0, description="命中服务端前缀/KV 缓存的输入 token 累计")
     duration_ms: int = Field(default=0, description="该步骤累计耗时（毫秒）")
 
 
@@ -196,6 +197,7 @@ class RunSummary(BaseModel):
     )
     prompt_tokens: int = Field(default=0, description="输入 token 总量")
     completion_tokens: int = Field(default=0, description="输出 token 总量")
+    cached_input_tokens: int = Field(default=0, description="命中服务端前缀/KV 缓存的输入 token 总量")
     steps: list[StepUsage] = Field(default_factory=list, description="按步骤拆分的用量")
     injected_skills: list[SkillRef] = Field(
         default_factory=list,

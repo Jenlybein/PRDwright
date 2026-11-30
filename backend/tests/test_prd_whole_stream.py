@@ -87,14 +87,14 @@ class RoutingLLM:
         self.rewrite_user_messages: list[str] = []
 
     async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
-        system = str(messages[0].content)
-        user = str(messages[-1].content)
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        user = "\n\n".join(str(msg.content) for msg in messages[1:])
         self.user_messages.append(user)
-        if REVIEW_MARKER in system:
+        if REVIEW_MARKER in role_text:
             self.review_calls += 1
             self.review_user_messages.append(user)
             text = self._review
-        elif REWRITE_MARKER in system:
+        elif REWRITE_MARKER in role_text:
             self.rewrite_calls += 1
             self.rewrite_user_messages.append(user)
             text = self._rewrite

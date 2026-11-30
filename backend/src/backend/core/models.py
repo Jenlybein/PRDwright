@@ -566,6 +566,10 @@ class JobAttempt(SQLModel, table=True):
     completion_tokens: int = Field(
         default=0, sa_column=Column(Integer, nullable=False, server_default=text("0"))
     )
+    # 这一轮命中服务端前缀/KV 缓存的输入 token 数（#105 / ADR 0005）。
+    cached_input_tokens: int = Field(
+        default=0, sa_column=Column(Integer, nullable=False, server_default=text("0"))
+    )
     # 这一轮跑了多久（毫秒）：与 `usage.duration_ms` 同源。
     duration_ms: int = Field(
         default=0, sa_column=Column(Integer, nullable=False, server_default=text("0"))
@@ -729,6 +733,11 @@ class ChatTurn(SQLModel, table=True):
         default=False, sa_column=Column(Boolean, nullable=False, server_default=text("false"))
     )
     job_id: int | None = Field(default=None, sa_column=Column(Integer, nullable=True))
+    # 归档时间（#105 / ADR 0005）：空串表示活跃（对话页可见）；非空表示该轮已随整篇
+    # 重新生成归档（对话页隐藏，但保留在库里继续作为后续撰写与审核的事实来源）。
+    archived_at: str = Field(
+        default="", sa_column=Column(timestamp_text(), nullable=False, server_default=text("''"))
+    )
     created_at: str = Field(sa_column=Column(timestamp_text(), nullable=False))
 
 

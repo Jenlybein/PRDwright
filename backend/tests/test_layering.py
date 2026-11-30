@@ -243,14 +243,14 @@ _EXPECTED_SCHEMAS_FIELDS = {
     "QuestionConfig": {"label", "name", "options", "required", "type"},
     "QuestionsConfig": {"advanced_questions", "base_questions"},
     "RegisterRequest": {"invite_code", "password", "username"},
-    "RunSummary": {"completion_tokens", "duration_ms", "failed_calls", "injected_skills", "kind", "model", "partial", "prompt_tokens", "protocol", "provider_config_id", "provider_name", "request_id", "status", "steps", "total_calls", "warnings"},
+    "RunSummary": {"cached_input_tokens", "completion_tokens", "duration_ms", "failed_calls", "injected_skills", "kind", "model", "partial", "prompt_tokens", "protocol", "provider_config_id", "provider_name", "request_id", "status", "steps", "total_calls", "warnings"},
     "SolutionDeleteResponse": {"ok"},
     "SolutionDetail": {"content_updated_at", "created_at", "id", "mode", "stage", "state", "title", "updated_at"},
     "SolutionListResponse": {"solutions"},
     "SolutionSaveRequest": {"content_changed", "mode", "stage", "state", "title"},
     "SolutionStatePayload": {"active_job_doc_kind", "active_job_id", "active_job_kind", "chat_tab", "draft_prd_text", "entry_mode", "paste_api_docs_text", "paste_prd_text", "quick_product_name", "quick_requirements", "summary", "view_state"},
     "SolutionSummary": {"content_updated_at", "created_at", "id", "mode", "stage", "title", "updated_at"},
-    "StepUsage": {"calls", "completion_tokens", "duration_ms", "failed_calls", "prompt_tokens", "step"},
+    "StepUsage": {"cached_input_tokens", "calls", "completion_tokens", "duration_ms", "failed_calls", "prompt_tokens", "step"},
     # `event_id`：任务订阅的游标（票 #86）。它是**内部传输字段**——`exclude=True`，
     # 不进 JSON 体（对外字段仍是 code/content/data/type），只出现在 SSE 的 `id:` 行。
     # 冻结集合照实登记它，是为了让「又往对外契约里加字段」仍然需要过一次次显式裁决。

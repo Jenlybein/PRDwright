@@ -58,10 +58,10 @@ class TwoStageLLM:
 
     async def astream(self, messages: list[BaseMessage]):  # noqa: ANN201 - 协议方法
         self.calls.append(list(messages))
-        system = str(messages[0].content)
-        if "技术文档评审员" in system:
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        if "技术文档评审员" in role_text:
             pieces = self._review
-        elif "技术文档撰写者" in system:
+        elif "技术文档撰写者" in role_text:
             pieces = self._rewrite
         else:
             pieces = self._document
@@ -553,13 +553,13 @@ def test_medium_severity_does_not_trigger_rewrite() -> None:
     assert len(conclusion.data["issues"]) == 1
 
 
-def test_review_input_is_skeletonized_but_generation_sees_full_prd() -> None:
-    """审核看骨架、撰写看全文：压缩只发生在**审核侧**。
+def test_review_and_generation_share_full_upstream_prefix() -> None:
+    """ADR 0005：撰写与审核共享完整上游前缀，不再对审核侧做骨架压缩。
 
-    审核要核对的是「有没有编造 / 有没有漏」，需要的是事实清单而不是散文。而撰写必须
-    拿全文——那是唯一的事实来源，压掉了就会照着骨架编内容。
+    骨架压缩会丢掉无数字业务约定、导致误报并破坏 KV 缓存前缀复用；改由
+    `messages[1]` 方案级共享前缀同时供给撰写与审核，两者看到的 PRD 原文逐字一致。
     """
-    verbose = "这是一段没有任何数字的叙述性文字，用来验证骨架化确实把它压掉了。" * 15
+    verbose = "这是一段没有任何数字的叙述性文字，用来验证审核侧也能看到完整上游原文。" * 15
     prd = f"# 演示产品\n\n## 1. 功能需求\n\n{verbose}\n\n- F-01 创建订单\n"
     llm = TwoStageLLM(
         document_pieces=["# 接口文档\n", "\n初稿正文"],
@@ -569,12 +569,10 @@ def test_review_input_is_skeletonized_but_generation_sees_full_prd() -> None:
 
     _drain_events(service.generate_api_docs_stream(prd_content=prd))
 
-    generate_msg = str(llm.calls[0][-1].content)
-    review_msg = str(llm.calls[1][-1].content)
-
-    # 撰写拿全文：需求里的长句一字不少
-    assert verbose in generate_msg
-    # 审核拿骨架：长句被压掉，但标题与编号锚点都还在
-    assert verbose not in review_msg
-    assert "## 1. 功能需求" in review_msg
-    assert "F-01 创建订单" in review_msg
+    # 撰写与审核的部署级 + 方案级前缀逐字节一致，且完整保留上游 PRD 全文
+    assert str(llm.calls[0][0].content) == str(llm.calls[1][0].content)
+    assert str(llm.calls[0][1].content) == str(llm.calls[1][1].content)
+    shared_solution_prefix = str(llm.calls[1][1].content)
+    assert verbose in shared_solution_prefix
+    assert "## 1. 功能需求" in shared_solution_prefix
+    assert "F-01 创建订单" in shared_solution_prefix

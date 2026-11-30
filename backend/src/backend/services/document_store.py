@@ -58,19 +58,6 @@ from backend.services.review_defects import clean_conclusion
 
 logger = logging.getLogger(__name__)
 
-# 产物依赖链：下游由上游正文推导而来。
-#
-# ⚠️ 这张表现在**只用于说明依赖关系**：上游整篇重生成时**不再删除下游**。
-# 删除会让下游的历史与澄清线程一起消失，用户无法判断“旧的那份哪里不对”；
-# 改为在读取时比较 `metadata.derived_from` 记录的上游内容指纹，不一致就给前端
-# 一个 `stale` 标记（黄条提示），由用户决定重新生成还是继续用。
-# 「提示词由接口文档推出？还是由 PRD 推出？」——现有链路是 PRD → 接口文档 → 提示词。
-DOWNSTREAM_KINDS: dict[str, tuple[str, ...]] = {
-    "prd": ("api_docs", "prompts"),
-    "api_docs": ("prompts",),
-    "prompts": (),
-}
-
 # 删除版本的结果。**机器判据**，路由据此翻成 HTTP 状态码，不拿中文文案判断：
 # - `ok`          已删除
 # - `missing`     版本不存在，或不属于当前用户（两者对外不可区分）

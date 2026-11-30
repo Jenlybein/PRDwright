@@ -23,25 +23,16 @@ from backend.api.deps import acting_user
 from backend.core.errors import AppError, ErrorCode
 from backend.services import document_store, solution_service
 from backend.services.auth_service import User
+from backend.services.document_products import PRODUCT_SPECS
 
 router = APIRouter(prefix="/api/solutions/{solution_id}/export", tags=["export"])
 
 _NOT_FOUND_DETAIL = "方案不存在"
 _EMPTY_DETAIL = "暂无可交付的文档"
 
-# 产物 → 压缩包内文件名。用 ASCII 文件名避免解压时的编码差异；
-# 中文说明由 README 承担。
-_DOC_FILES: dict[str, str] = {
-    "prd": "PRD.md",
-    "api_docs": "API-Docs.md",
-    "prompts": "Prompts.md",
-}
-
-_DOC_TITLES: dict[str, str] = {
-    "prd": "PRD",
-    "api_docs": "接口文档",
-    "prompts": "提示词套件",
-}
+# 产物 → 压缩包内文件名 / 标题：统一取自文档规格登记表（#105）。
+_DOC_FILES: dict[str, str] = {kind: spec.export_filename for kind, spec in PRODUCT_SPECS.items()}
+_DOC_TITLES: dict[str, str] = {kind: spec.label for kind, spec in PRODUCT_SPECS.items()}
 
 
 @router.get("", summary="导出交付包（ZIP）")

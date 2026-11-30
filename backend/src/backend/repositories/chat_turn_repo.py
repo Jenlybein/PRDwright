@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
@@ -153,68 +153,118 @@ class ChatTurnRepository:
         )
         return int(found) if found is not None else None
 
-    def list_all(self, owner_id: int, solution_id: int) -> list[ChatTurn]:
+    def list_all(
+        self, owner_id: int, solution_id: int, *, include_archived: bool = False
+    ) -> list[ChatTurn]:
         """读取某方案**全部线程**的轮次，按发生顺序排列。
 
         前端把四条线程合并成一个展示数组（按 `stage` 过滤渲染），因此「打开方案」
-        需要的是一次取全，而不是四次往返。`stage` 过滤仍然保留在
-        `list_thread` 里——按线程取是「翻到某条线程」的粒度，两者用途不同。
+        需要的是一次取全，而不是四次往返。默认过滤已归档轮次（对话页不展示）；
+        `include_archived=True` 供全管线共享前缀读取全部历史拍板事实（ADR 0005）。
         """
+        conditions = [
+            ChatTurn.solution_id == solution_id,
+            ChatTurn.user_id == owner_id,
+        ]
+        if not include_archived:
+            conditions.append(ChatTurn.archived_at == "")
         return list(
             self.session.execute(
-                select(ChatTurn)
-                .where(ChatTurn.solution_id == solution_id, ChatTurn.user_id == owner_id)
-                .order_by(ChatTurn.id)
+                select(ChatTurn).where(*conditions).order_by(ChatTurn.id)
             )
             .scalars()
             .all()
         )
 
-    def list_thread(self, owner_id: int, solution_id: int, stage: str) -> list[ChatTurn]:
-        """读取某方案某线程的全部轮次，按发生顺序（`id`）排列。
+    def list_thread(
+        self,
+        owner_id: int,
+        solution_id: int,
+        stage: str,
+        *,
+        include_archived: bool = False,
+    ) -> list[ChatTurn]:
+        """读取某方案某线程的轮次，按发生顺序（`id`）排列。
 
         排序用主键而不是时间戳：同一次响应可能同时落两条（assistant + 它的工具应答），
-        同一毫秒内时间戳并列，谁先谁后就没有答案了。
+        同一毫秒内时间戳并列，谁先谁后就没有答案了。默认只读未归档轮次；
+        `include_archived=True` 包含已归档轮次（#105 / ADR 0005）。
         """
+        conditions = [
+            ChatTurn.solution_id == solution_id,
+            ChatTurn.user_id == owner_id,
+            ChatTurn.stage == stage,
+        ]
+        if not include_archived:
+            conditions.append(ChatTurn.archived_at == "")
         return list(
             self.session.execute(
-                select(ChatTurn)
-                .where(
-                    ChatTurn.solution_id == solution_id,
-                    ChatTurn.user_id == owner_id,
-                    ChatTurn.stage == stage,
-                )
-                .order_by(ChatTurn.id)
+                select(ChatTurn).where(*conditions).order_by(ChatTurn.id)
             )
             .scalars()
             .all()
         )
 
     def list_history(
-        self, owner_id: int, solution_id: int, stage: str, *, before_id: int
+        self,
+        owner_id: int,
+        solution_id: int,
+        stage: str,
+        *,
+        before_id: int,
+        include_archived: bool = False,
     ) -> list[ChatTurn]:
         """读取拼上下文用的历史：本线程中、指定轮次**之前**的那些。
 
         本轮输入在创建任务时已经落库（并拿到 id），因此历史必须是「它之前」的部分，
-        否则同一句话会既在历史里、又作为 `user_message` 再出现一次。
+        否则同一句话会既在历史里、又作为 `user_message` 再出现一次。默认不含已归档轮次，
+        确保整篇重生成后用户重新开始澄清时，对话上下文也是干净的新一轮。
 
         Args:
             before_id: 上界（不含）：只取 id 小于它的轮次。
+            include_archived: 是否连已归档轮次一起取（默认 False）。
         """
+        conditions = [
+            ChatTurn.solution_id == solution_id,
+            ChatTurn.user_id == owner_id,
+            ChatTurn.stage == stage,
+            ChatTurn.id < before_id,
+        ]
+        if not include_archived:
+            conditions.append(ChatTurn.archived_at == "")
         return list(
             self.session.execute(
-                select(ChatTurn)
-                .where(
-                    ChatTurn.solution_id == solution_id,
-                    ChatTurn.user_id == owner_id,
-                    ChatTurn.stage == stage,
-                    ChatTurn.id < before_id,
-                )
-                .order_by(ChatTurn.id)
+                select(ChatTurn).where(*conditions).order_by(ChatTurn.id)
             )
             .scalars()
             .all()
         )
+
+    def archive_thread(
+        self,
+        owner_id: int,
+        solution_id: int,
+        stage: str,
+        *,
+        archived_at: str | None = None,
+    ) -> int:
+        """把某条线程里尚未归档的轮次标为已归档，返回影响行数（#105 / ADR 0005）。
+
+        整篇重新生成成功收尾时在同一事务里调用：对话页不再显示旧问答，
+        但库里仍完整保留，供后续撰写与审核作为方案级事实来源继续读取。
+        """
+        ts = archived_at or utc_now_text()
+        result = self.session.execute(
+            update(ChatTurn)
+            .where(
+                ChatTurn.solution_id == solution_id,
+                ChatTurn.user_id == owner_id,
+                ChatTurn.stage == stage,
+                ChatTurn.archived_at == "",
+            )
+            .values(archived_at=ts)
+        )
+        return int(result.rowcount or 0)
 
     def delete_thread(self, owner_id: int, solution_id: int, stage: str) -> int:
         """清空某条线程的轮次，返回删除条数。

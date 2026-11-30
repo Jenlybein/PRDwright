@@ -1,91 +1,22 @@
-"""PRD 生成专属的技能资源取用与输入材料格式化。
+"""PRD 需求输入材料格式化工具。
 
-这里只放 PRD 才有的东西：把需求摘要 / 自由文本 / 对话历史转成提示词里的需求文本，
-以及「默认人设 + 写作规范」的拼接。
-
-**技能包的定位、加载、指纹与自检都不在这里**，而在 `skill_registry`——那是所有技能包
-共用的能力，本模块只是它的一个调用方。资源清单也不再写死在本文件里，由技能包自己在
-`skill.yaml` 的 `references` 段声明（新增/改名资源只动技能包，不动代码）。
-
-抽成独立模块的由来：让 PRD 生成（`document_service`）的提示词组装与输入格式化只有一份
-实现，同时避免两个 service 互相导入形成循环依赖。
-
-本模块不导入任何业务 service。
+技能包的定位与加载已统一收口至 `skill_registry.load_skill_artifacts` /
+`document_products.load_product_skills`（#105），本模块只保留需求摘要、自由文本、
+对话记录的纯文本格式化函数，不导入任何业务 service。
 """
 
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
 from backend.services.prompts import SYSTEM_PROMPT
-from backend.services.skill_registry import (
-    SkillManifestError,
-    load_manifest,
-    missing_artifacts,
-    read_text_cached,
-)
 
-logger = logging.getLogger(__name__)
-
-# PRD 生成依赖的技能包目录名（<skills 根目录>/<名称>/）。
-# 「它服务于 prd 这个产物」由技能包自己在 `skill.yaml` 的 `applies_to` 里声明，
-# 这里保留常量只是为了明确「PRD 这条线用哪个包」这个产品决定本身。
+# PRD 生成依赖的技能包目录名（仅作说明性常量；发现统一走 `applies_to`）
 PRD_SKILL_NAME = "prd-generator"
 
 # 空对话历史的占位文案（提示词里需要一个明确的「无」而不是空白）
 NO_CONVERSATION_PLACEHOLDER = "（无补充对话记录）"
-
-
-def load_prd_skill_artifacts() -> dict[str, str] | None:
-    """加载 PRD 生成所需的技能资源。
-
-    有哪几份资源、各叫什么键，全部由技能包在 `skill.yaml` 的 `references` 里声明
-    （`key` 即这里的字典键），本函数不硬编码文件名。
-
-    Returns:
-        键为 `field_schema` / `prd_template` / `writing_rules` 的资源字典；
-        技能包不在位、元数据损坏或任一资源缺失时返回 `None`，由调用方降级到内置提示词
-        ——这条降级路径必须能在回执上看见（债务 D8），所以这里**不补占位空串**，
-        回执上体现为 `injected_skills` 为空。
-    """
-    try:
-        manifest = load_manifest(PRD_SKILL_NAME)
-    except SkillManifestError as exc:
-        logger.warning(
-            "PRD 技能包元数据无法解析（%s），本次改用内置提示词生成。",
-            exc,
-            extra={"event": "prd_skill.manifest_invalid", "skill": PRD_SKILL_NAME},
-        )
-        return None
-
-    if manifest is None:
-        logger.warning(
-            "PRD 技能包不在位（%s），本次改用内置提示词生成。"
-            "生产环境应把 PRDWRIGHT_SKILLS_STRICT 设为 true，让缺失在启动时暴露",
-            PRD_SKILL_NAME,
-            extra={"event": "prd_skill.missing", "skill": PRD_SKILL_NAME},
-        )
-        return None
-
-    missing = missing_artifacts(manifest)
-    if missing:
-        logger.warning(
-            "PRD 技能资源缺失（%s），本次改用内置提示词生成。"
-            "生产环境应把 PRDWRIGHT_SKILLS_STRICT 设为 true，让缺失在启动时暴露",
-            "、".join(missing),
-            extra={
-                "event": "prd_skill.assets_missing",
-                "skill": manifest.name,
-                "missing": missing,
-            },
-        )
-        return None
-
-    return {
-        key: read_text_cached(manifest.artifact_path(key)) for key in manifest.artifacts
-    }
 
 
 def format_summary_as_requirements(summary: dict[str, Any]) -> str:

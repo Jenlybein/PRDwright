@@ -164,8 +164,8 @@ class PoolLLM:
         return pool[min(calls - 1, len(pool) - 1)]
 
     async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
-        system = str(messages[0].content)
-        if _REVIEW_MARKER in system:
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        if _REVIEW_MARKER in role_text:
             self.review_calls += 1
             reply = self._pick(self._reviewers, self.review_calls)
         else:
@@ -197,11 +197,11 @@ class RoutingLLM(PoolLLM):
         self.rewrite_calls = 0
 
     async def astream(self, messages: list[BaseMessage]) -> AsyncIterator[AIMessageChunk]:
-        system = str(messages[0].content)
-        if _REVIEW_MARKER in system:
+        role_text = f"{messages[0].content}\n{messages[-1].content}"
+        if _REVIEW_MARKER in role_text:
             self.review_calls += 1
             text: str | BaseException = self._reviewers[0]
-        elif _REWRITE_MARKER in system:
+        elif _REWRITE_MARKER in role_text:
             self.rewrite_calls += 1
             text = self._rewrite
         else:
