@@ -35,7 +35,7 @@ from sqlmodel import Session
 
 from backend.core.clock import utc_now_text
 from backend.core.limits import ensure_text_within_limit
-from backend.core.models import GenerationJob, User
+from backend.core.models import GenerationJob, JobAttempt, User
 
 # 任务状态：七值（票 #84）。**这是全仓唯一的取值定义**——服务层、管理端统计、
 # 对外 API 都从这一处取，不在别处再拼一份字面量。
@@ -71,6 +71,8 @@ TERMINAL_STATUSES: tuple[str, ...] = (
     STATUS_SUPERSEDED,
     STATUS_CANCELLED,
 )
+# 全部七态取值（唯一真源，路由/服务层状态校验与跨端契约守卫均从这里取）。
+ALL_STATUSES: tuple[str, ...] = (*ACTIVE_STATUSES, *TERMINAL_STATUSES)
 # 「会被重复提交复用」的目标：排队中 / 执行中（取消中的任务正在退出，不该被复用）。
 REUSABLE_STATUSES: tuple[str, ...] = (STATUS_PENDING, STATUS_RUNNING)
 # 「会被新任务顶替」的目标：排队中 / 执行中。
@@ -235,9 +237,16 @@ class AdminJob:
     owner_name: str
     # 是否卡死（由 `stuck_condition` 在查询时算好；票 #89 起前端只展示不判断）。
     is_stuck: bool = False
+    # 关联 `job_attempts` 累计 KV 缓存命中输入 Token（票 #106）。
+    cached_input_tokens: int = 0
 
     def as_dict(self) -> dict[str, Any]:
-        return {**self.job.model_dump(), "owner_name": self.owner_name, "is_stuck": self.is_stuck}
+        return {
+            **self.job.model_dump(),
+            "owner_name": self.owner_name,
+            "is_stuck": self.is_stuck,
+            "cached_input_tokens": self.cached_input_tokens,
+        }
 
 
 class GenerationJobRepository:
@@ -1304,8 +1313,15 @@ class GenerationJobRepository:
             order = (GenerationJob.created_at.asc(), GenerationJob.id.asc())
         else:
             order = (GenerationJob.updated_at.desc(), GenerationJob.id.desc())
+        cached_sq = (
+            select(func.coalesce(func.sum(JobAttempt.cached_input_tokens), 0))
+            .where(JobAttempt.job_id == GenerationJob.id)
+            .correlate(GenerationJob)
+            .scalar_subquery()
+            .label("cached_input_tokens")
+        )
         rows = self.session.execute(
-            select(GenerationJob, User.username, stuck.label("is_stuck"))
+            select(GenerationJob, User.username, stuck.label("is_stuck"), cached_sq)
             .join(User, User.id == GenerationJob.owner_id)
             .where(*conditions)
             .order_by(*order)
@@ -1313,7 +1329,12 @@ class GenerationJobRepository:
             .offset(offset)
         ).all()
         return [
-            AdminJob(job=row[0], owner_name=row[1] or "", is_stuck=bool(row[2]))
+            AdminJob(
+                job=row[0],
+                owner_name=row[1] or "",
+                is_stuck=bool(row[2]),
+                cached_input_tokens=int(row[3] or 0),
+            )
             for row in rows
         ]
 
@@ -1350,15 +1371,28 @@ class GenerationJobRepository:
         用户名一并 JOIN 出来，用于审计里写「取消了谁的任务」——只记一个 id
         会让事后追责时要再查一次库。
         """
+        cached_sq = (
+            select(func.coalesce(func.sum(JobAttempt.cached_input_tokens), 0))
+            .where(JobAttempt.job_id == GenerationJob.id)
+            .correlate(GenerationJob)
+            .scalar_subquery()
+            .label("cached_input_tokens")
+        )
         row = self.session.execute(
             select(
                 GenerationJob,
                 User.username,
                 stuck_condition(now_text=utc_now_text()).label("is_stuck"),
+                cached_sq,
             )
             .join(User, User.id == GenerationJob.owner_id)
             .where(GenerationJob.id == job_id)
         ).first()
         if row is None:
             return None
-        return AdminJob(job=row[0], owner_name=row[1] or "", is_stuck=bool(row[2]))
+        return AdminJob(
+            job=row[0],
+            owner_name=row[1] or "",
+            is_stuck=bool(row[2]),
+            cached_input_tokens=int(row[3] or 0),
+        )

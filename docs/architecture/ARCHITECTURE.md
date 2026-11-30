@@ -396,6 +396,18 @@
 
 **取舍**：详记于 [`../adr/0005-prompt-composition-and-shared-prefix.md`](../adr/0005-prompt-composition-and-shared-prefix.md)。
 
+### 5.16 管理端跨端契约、本地时间与单事务收口（#106）
+
+**目标**：给管理端补齐跨端自动化契约守卫，根治现网两处静默缺陷（任务监控「卡死」标签发非法 `status=stuck` 恒返空；配置页供应商激活后全量 `load()` 抹掉缺密钥告警），统一全部管理端页面为浏览器本地时间，并把后台账号写操作收进单一事务、按日趋势收成单条 Postgres 聚合查询。
+
+**范围**：`backend/src/backend/services/admin_service.py`（非法 `status` 返回 400 `INVALID_REQUEST`；`set_active` / `create_user` / `delete_user` / `set_user_quota` 单事务；直传不可变投影）、`backend/src/backend/repositories/admin_repo.py`（`daily()` 单条 Postgres `GROUP BY`；平台总量补 `cached_input_tokens`）、`backend/src/backend/repositories/generation_job_repo.py`（暴露 `ALL_STATUSES`、`AdminJob` 补 `cached_input_tokens`）、删死路由 `GET /api/admin/config/effective`、修正 `backend/src/backend/core/errors.py` 注释、新增 `backend/tests/test_admin_contract.py` 与 `backend/tests/test_chat_contract.py`、`frontend_admin/src/format.ts` 统一本地时间、`frontend_admin/src/nav.ts` 删除退役 `prd` 组、`JobsView` / `AuditView` / `DashboardView` 补齐枚举与缓存命中展示、拆分 `ConfigView.vue` 为 `frontend_admin/src/components/config/ConfigProvidersPanel.vue` 与 `frontend_admin/src/components/config/ConfigGroupsPanel.vue`。**本期不做**：热配置读写分层收拢与 `llm_factory` 公开接缝（归 #113）、管理端单测去 `vi.mock` 改造。
+
+**设计**：任务状态白名单只定义在 `generation_job_repo.ALL_STATUSES`，`admin_service.list_jobs` 入口即拒非法值；管理端「卡死」标签只传 `stuck=true`、不带 `status`。`ConfigProvidersPanel` 直接用写接口返回的 `ProviderList` 更新列表，仅静默刷新只读 `config` 而不重置提示横幅。`admin_service` 的账号写操作在同一个 `session_scope()` 内对管理员行加行锁（`FOR UPDATE`）后再判断「最后一位管理员」并落库，消灭并发竞态与全表扫。`admin_repo.daily()` 用 Postgres 单条 `GROUP BY` 按分钟级偏移聚合，再在 Python 补 0 日。
+
+**契约**：`test_admin_contract.py` 跨端静态比对后端与 `frontend_admin/` 的 9 种任务类型、7 种任务状态、20 种审计动作、4 组配置分区以及时间格式化唯一落点；`test_chat_contract.py` 比对 `CHAT_STAGES` 与用户端 `ChatStage`。管理端所有页面时间统一经 `formatLocalTime()` 渲染为浏览器本地时间到秒（日志页传 `{ withMs: true }` 保留毫秒）。
+
+**取舍**：选「单条 Postgres `GROUP BY` + 应用层补 0」而不选「按天循环 N 条查询」或「递归 CTE 补 0」：单条查询把 30 天趋势从 30 次往返降成 1 次，且仍走 `created_at` 范围过滤；补 0 留在 Python 保持可读。选「拆分为供应商与参数组两个子面板」而不选「四分区拆四份组件」：后三个参数分区结构完全相同，拆两块既消除千行单体又不造三份重复模板。
+
 ---
 
 ## 6. 九层摘要表（演进索引）

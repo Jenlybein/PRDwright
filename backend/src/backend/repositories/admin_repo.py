@@ -32,7 +32,7 @@ from sqlalchemy import DateTime, case, cast, extract, func, select
 from sqlmodel import Session
 
 from backend.core.clock import utc_now, utc_now_text
-from backend.core.models import AdminAuditLog, GenerationJob, User
+from backend.core.models import AdminAuditLog, GenerationJob, JobAttempt, User
 from backend.repositories.generation_job_repo import (
     ACTIVE_STATUSES,
     STATUS_CANCELLED,
@@ -66,26 +66,6 @@ _AUDIT_MAX_ROWS = 500
 # 统计口径（票 #84 AC5）：**按状态判，不按错误码猜**。`failed` 就是真失败；
 # 「被取代」与「已取消」各是一个状态、各有一列计数——它们长得像（都没有结果），
 # 含义却相反，合并统计就再也分不清「用户不要了」还是「被新任务挤掉了」。
-
-
-@dataclass(frozen=True, slots=True)
-class _DayCounts:
-    """一天之内各项计数的**不可变投影**（`_count_one_day` 的返回值）。
-
-    为什么不是裸 `dict[str, int]`：聚合结果没有对应的模型类，但裸 dict 会把「有哪些
-    字段」变成运行期才知道的事——调用方写错一个键要到用户点开后台才报 500。同文件里
-    对外的聚合行（`UserUsage` / `DailyUsage` / `JobMetrics`）都是这个写法，这里不该破例。
-    私有（下划线）是因为它只在「聚合 → `DailyUsage`」这一跳里存在，不是对外契约。
-    """
-
-    task_count: int
-    succeeded_count: int
-    failed_count: int
-    cancelled_count: int
-    superseded_count: int
-    active_count: int
-    prompt_tokens: int
-    completion_tokens: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +134,7 @@ class PlatformUsage:
     succeeded_count: int
     prompt_tokens: int
     completion_tokens: int
+    cached_input_tokens: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -162,6 +143,7 @@ class PlatformUsage:
             "task_count": self.task_count,
             "succeeded_count": self.succeeded_count,
             "prompt_tokens": self.prompt_tokens,
+            "cached_input_tokens": self.cached_input_tokens,
             "completion_tokens": self.completion_tokens,
         }
 
@@ -244,16 +226,8 @@ class AdminStatsRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def user_usage(self) -> list[UserUsage]:
-        """每个用户的任务数与 Token 合计。
-
-        用 `LEFT JOIN` 而不是先查用户再逐个统计：**没有生成过任务的用户也要出现**
-        （一个刚注册的人，任务数就是 0）。若用 `INNER JOIN`，后台会看不见所有新用户，
-        表现为「刚注册的账号在用户列表里凭空消失」。
-
-        Token 读的是迁移 v14 加的两列，不是解析 `usage` 的 JSON——
-        后者要把每一行取回 Python，量一大就跑不动。
-        """
+    @staticmethod
+    def _user_usage_stmt(user_id: int | None = None) -> Any:
         stmt = (
             select(
                 User.id,
@@ -272,28 +246,49 @@ class AdminStatsRepository:
             )
             .select_from(User)
             .join(GenerationJob, GenerationJob.owner_id == User.id, isouter=True)
-            .group_by(User.id)
-            .order_by(User.id)
         )
+        if user_id is not None:
+            stmt = stmt.where(User.id == user_id)
+        return stmt.group_by(User.id).order_by(User.id)
+
+    @staticmethod
+    def _row_to_user_usage(row: Any) -> UserUsage:
+        return UserUsage(
+            id=int(row[0] or 0),
+            username=str(row[1]),
+            created_at=str(row[2] or ""),
+            is_active=bool(row[3]),
+            is_admin=bool(row[4]),
+            daily_task_limit=int(row[5]),
+            daily_token_limit=int(row[6]),
+            max_running=int(row[7]),
+            task_count=int(row[8]),
+            prompt_tokens=int(row[9]),
+            completion_tokens=int(row[10]),
+        )
+
+    def user_usage(self) -> list[UserUsage]:
+        """每个用户的任务数与 Token 合计。
+
+        用 `LEFT JOIN` 而不是先查用户再逐个统计：**没有生成过任务的用户也要出现**
+        （一个刚注册的人，任务数就是 0）。若用 `INNER JOIN`，后台会看不见所有新用户，
+        表现为「刚注册的账号在用户列表里凭空消失」。
+
+        Token 读的是迁移 v14 加的两列，不是解析 `usage` 的 JSON——
+        后者要把每一行取回 Python，量一大就跑不动。
+        """
         return [
-            UserUsage(
-                id=int(row[0] or 0),
-                username=str(row[1]),
-                created_at=str(row[2] or ""),
-                is_active=bool(row[3]),
-                is_admin=bool(row[4]),
-                daily_task_limit=int(row[5]),
-                daily_token_limit=int(row[6]),
-                max_running=int(row[7]),
-                task_count=int(row[8]),
-                prompt_tokens=int(row[9]),
-                completion_tokens=int(row[10]),
-            )
-            for row in self.session.execute(stmt).all()
+            self._row_to_user_usage(row)
+            for row in self.session.execute(self._user_usage_stmt()).all()
         ]
 
+    def user_usage_by_id(self, user_id: int) -> UserUsage | None:
+        """按 id 查单个用户的聚合用量（与 `user_usage()` 共用同一条聚合表达式，避免全表扫）。"""
+        row = self.session.execute(self._user_usage_stmt(user_id=user_id)).first()
+        return self._row_to_user_usage(row) if row is not None else None
+
     def platform_usage(self) -> PlatformUsage:
-        """平台总量：用户数、任务数、Token 合计。
+        """平台总量：用户数、任务数、Token 与缓存命中合计。
 
         单独一条查询而不是把 `user_usage()` 的结果在 Python 里加总——
         列表为了展示可能分页或裁剪，拿它算总量会悄悄算少。
@@ -318,6 +313,7 @@ class AdminStatsRepository:
                 ),
                 _sum(GenerationJob.prompt_tokens).label("prompt_tokens"),
                 _sum(GenerationJob.completion_tokens).label("completion_tokens"),
+                _sum(JobAttempt.cached_input_tokens).label("cached_input_tokens"),
             )
         ).one()
         return PlatformUsage(
@@ -327,6 +323,7 @@ class AdminStatsRepository:
             succeeded_count=int(row[3] or 0),
             prompt_tokens=int(row[4] or 0),
             completion_tokens=int(row[5] or 0),
+            cached_input_tokens=int(row[6] or 0),
         )
 
     def job_metrics(self) -> JobMetrics:
@@ -410,94 +407,28 @@ class AdminStatsRepository:
         )
 
     def daily(self, days: int, tz_offset_minutes: int) -> list[DailyUsage]:
-        """按**本地日期**聚合最近 `days` 天（含今天），缺数据的日子补 0。
+        """按**本地日期**单条 Postgres `GROUP BY` 聚合最近 `days` 天（含今天），缺数据的日子补 0。
 
-        为什么按本地日期而不是 UTC 日期
-        ------------------------------
-        `created_at` 存的是 UTC。东八区管理员在本地 23:30 生成的任务，UTC 已经是次日
-        00:30——按 UTC 分组会把它算到「明天」，于是「昨晚用的」出现在「今天」那一格。
-        管理员看的是本地时间，分组也必须按本地时间。
-
-        为什么换算在应用层做（v8 / D5）
-        ------------------------------
-        旧实现让 SQLite 做换算：`datetime(created_at, '+480 minutes')`。那是全项目
-        唯一一处既依赖方言函数、又没有优雅分支的查询（MySQL 的 `DATE_ADD`、PostgreSQL
-        的 `::timestamp + interval` 连参数形态都不一样，没法用一层适配抹平）。
-        现在改成 **Python 先算出每个本地日对应的 UTC 区间，SQL 只做范围判断**。
-
-        代价是查询次数从 1 次变成 `days` 次，这是**有意的**取舍：区间互不重叠，总扫描量
-        不变；每次都是纯列比较、能走 `created_at` 索引（旧实现的 `GROUP BY datetime(...)`
-        是对函数分组，排序用不上索引）。换来的是一条不含任何库函数的 SQL，且对任意
-        分钟偏移都精确。用 `case` 一次查完也能做到，但列数会膨胀成 `天数 × 6`，
-        可读性代价远大于这点往返开销。
-
-        为什么缺的日子要补 0 行
-        ----------------------
-        折线图若跳过空白日，会把「周二没人用」画成一条从周一直接连到周三的斜线——
-        看起来像「用量平滑变化」，而真相是「那天一个都没有」。**0 和「没有这一天」
-        是两个完全不同的结论**，图上必须能看出来。补 0 放在 Python 里做：
-        SQL 的递归 CTE 虽然也能生成日历，但读起来远比几行 Python 难。
-
-        失败率的口径（七态，票 #84 AC5）
-        ----------------------------------
-        分母是**已收尾的成功与真失败**（`succeeded` + `failed`），不含在途的三个状态
-        （`pending` / `running` / `cancelling`）——它们既不算成功也不算失败。
-        分子只有 `failed`：**按状态判，不按错误码猜**。
-        「被取代」（`superseded`）与「已取消」（`cancelled`）各有一列计数、都不进
-        分母——它们长得像（都没有结果），但一个是系统让位、一个是用户意图。
-        分母为 0 时 `failure_rate` 返回 `None` 而不是 0：那一天没有任何任务，
-        「0% 失败」会被读成「全成功了」。
-
-        Args:
-            days: 天数（含今天），调用方负责约束范围。
-            tz_offset_minutes: 相对 UTC 的分钟偏移（东八区为 480）。
-
-        Returns:
-            按日期升序的每一天。
+        #78 起后端只剩 Postgres：外层 `WHERE` 用 UTC 窗口字符串范围过滤（仍走 `created_at`
+        索引），分组键用 `to_char(CAST(created_at AS timestamp) + interval, 'YYYY-MM-DD')`
+        精确处理任意分钟偏移（含 `+330` 这类半小时时区），把 30/365 次往返收成 **1 条 SQL**。
+        空白日留在 Python 补 0，保持可读性且保证折线图不会跳过空白日。
         """
         safe_days = max(1, min(int(days), 365))
         shift = timedelta(minutes=int(tz_offset_minutes))
         today = (utc_now() + shift).date()
+        first_day = today - timedelta(days=safe_days - 1)
+        window_start, _ = _utc_day_bounds(first_day, shift)
+        _, window_end = _utc_day_bounds(today, shift)
 
-        result: list[DailyUsage] = []
-        for back in range(safe_days - 1, -1, -1):
-            day = today - timedelta(days=back)
-            counts = self._count_one_day(*_utc_day_bounds(day, shift))
-            finished = counts.succeeded_count + counts.failed_count
-            # 失败率由后端算好：前端各算一遍就会与这里漂移
-            result.append(
-                DailyUsage(
-                    day=day.isoformat(),
-                    failure_rate=(
-                        round(counts.failed_count / finished, 4) if finished else None
-                    ),
-                    task_count=counts.task_count,
-                    succeeded_count=counts.succeeded_count,
-                    failed_count=counts.failed_count,
-                    cancelled_count=counts.cancelled_count,
-                    superseded_count=counts.superseded_count,
-                    active_count=counts.active_count,
-                    prompt_tokens=counts.prompt_tokens,
-                    completion_tokens=counts.completion_tokens,
-                )
-            )
-        return result
-
-    def _count_one_day(self, start: str, end: str) -> _DayCounts:
-        """统计 `[start, end)` 内的各项指标（七态，按状态列，不看错误码）。
-
-        区间**左闭右开**：`end` 那一刻的任务属于下一天，两边都算会把边界值数两遍。
-        无行时 `func.sum` 返回 NULL，统一折成 0——`None` 会让调用方的加法直接炸。
-
-        返回**不可变投影**而不是裸 dict（P1-2）：裸 dict 会把「有哪些字段」变成运行期
-        才知道的事，`counts["failed_count"]` 打错一个字母要到用户点开后台才炸；而且
-        按位置下标从聚合行取值（`row[2]`）意味着**改一下 SELECT 的列顺序就静默错位**——
-        两列都是整数，错位之后连类型检查都救不了。`frozen dataclass` 把形状钉死：
-        少一个字段是导入期就能发现的 `TypeError`。同一文件里的 `JobMetrics` 是同样的写法。
-        """
+        local_day = func.to_char(
+            cast(GenerationJob.created_at, DateTime) + shift,
+            "YYYY-MM-DD",
+        ).label("day")
         status_is = lambda value: GenerationJob.status == value  # noqa: E731
-        row = self.session.execute(
+        rows = self.session.execute(
             select(
+                local_day,
                 func.count().label("task_count"),
                 func.sum(case((status_is(STATUS_SUCCEEDED), 1), else_=0)).label(
                     "succeeded_count"
@@ -512,25 +443,58 @@ class AdminStatsRepository:
                 func.sum(
                     case((GenerationJob.status.in_(ACTIVE_STATUSES), 1), else_=0)
                 ).label("active_count"),
-                func.sum(GenerationJob.prompt_tokens).label("prompt_tokens"),
-                func.sum(GenerationJob.completion_tokens).label("completion_tokens"),
-            ).where(
-                GenerationJob.created_at >= start,
-                GenerationJob.created_at < end,
+                func.coalesce(func.sum(GenerationJob.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(GenerationJob.completion_tokens), 0).label(
+                    "completion_tokens"
+                ),
             )
-        ).one()
-        # 按**列名**取值：与上面的 `.label(...)` 一一对应，列顺序再变也不会错位。
-        mapping = row._mapping
-        return _DayCounts(
-            task_count=int(mapping["task_count"] or 0),
-            succeeded_count=int(mapping["succeeded_count"] or 0),
-            failed_count=int(mapping["failed_count"] or 0),
-            cancelled_count=int(mapping["cancelled_count"] or 0),
-            superseded_count=int(mapping["superseded_count"] or 0),
-            active_count=int(mapping["active_count"] or 0),
-            prompt_tokens=int(mapping["prompt_tokens"] or 0),
-            completion_tokens=int(mapping["completion_tokens"] or 0),
-        )
+            .where(
+                GenerationJob.created_at != "",
+                GenerationJob.created_at >= window_start,
+                GenerationJob.created_at < window_end,
+            )
+            .group_by(local_day)
+        ).all()
+
+        by_day: dict[str, Any] = {str(row._mapping["day"]): row._mapping for row in rows}
+        result: list[DailyUsage] = []
+        for back in range(safe_days - 1, -1, -1):
+            day_str = (today - timedelta(days=back)).isoformat()
+            mapping = by_day.get(day_str)
+            if mapping is None:
+                result.append(
+                    DailyUsage(
+                        day=day_str,
+                        task_count=0,
+                        succeeded_count=0,
+                        failed_count=0,
+                        cancelled_count=0,
+                        superseded_count=0,
+                        active_count=0,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        failure_rate=None,
+                    )
+                )
+                continue
+            succeeded = int(mapping["succeeded_count"] or 0)
+            failed = int(mapping["failed_count"] or 0)
+            finished = succeeded + failed
+            result.append(
+                DailyUsage(
+                    day=day_str,
+                    failure_rate=round(failed / finished, 4) if finished else None,
+                    task_count=int(mapping["task_count"] or 0),
+                    succeeded_count=succeeded,
+                    failed_count=failed,
+                    cancelled_count=int(mapping["cancelled_count"] or 0),
+                    superseded_count=int(mapping["superseded_count"] or 0),
+                    active_count=int(mapping["active_count"] or 0),
+                    prompt_tokens=int(mapping["prompt_tokens"] or 0),
+                    completion_tokens=int(mapping["completion_tokens"] or 0),
+                )
+            )
+        return result
 
     def top_users(self, limit: int = 10) -> list[TopUser]:
         """用量最高的用户。

@@ -14,6 +14,7 @@
 import { onMounted, ref } from 'vue'
 
 import PageHeader from '@/components/PageHeader.vue'
+import { formatLocalTime } from '@/format'
 
 import { fetchAudit, messageOf, type AdminAudit } from '@/services/adminService'
 
@@ -21,29 +22,48 @@ const items = ref<AdminAudit[]>([])
 const loading = ref(true)
 const error = ref('')
 
-/** 动作码 → 人话。未知动作原样显示，不吞掉——新加的动作不该在页面上变成空白 */
+/** 动作码 → 人话（与后端 admin_service / admin_config_service 全部 20 个审计动作一一对应） */
 const ACTION_LABELS: Record<string, string> = {
   'user.create': '新建账号',
   'user.active': '启停账号',
   'user.admin': '管理员身份变更',
   'user.password': '重置密码',
   'user.delete': '删除账号',
+  'user.quota': '修改用户额度',
+  'user.revoke_sessions': '强制下线',
+  'user.export': '导出用户数据',
   'invite.create': '新建邀请码',
   'invite.delete': '删除邀请码',
+  'job.cancel': '取消任务',
+  'job.cancel_stuck': '批量清理卡死任务',
+  'config.update': '修改系统配置',
+  'config.reset': '恢复默认配置',
+  'provider.create': '新增模型配置',
+  'provider.update': '编辑模型配置',
+  'provider.delete': '删除模型配置',
+  'provider.activate': '切换使用中模型',
+  'provider.reveal_key': '查看模型密钥',
+  'provider.test': '测试模型连通性',
 }
+
+const DESTRUCTIVE_ACTIONS = new Set([
+  'user.delete',
+  'invite.delete',
+  'provider.delete',
+  'user.revoke_sessions',
+  'job.cancel',
+  'job.cancel_stuck',
+  'config.reset',
+  'provider.reveal_key',
+])
 
 function actionText(action: string): string {
   return ACTION_LABELS[action] ?? action
 }
 
-/** 危险动作用红标签；其余用中性标签。扫一眼就知道「昨天那次删除」在哪一行 */
+/** 高危/不可逆或涉密动作用红标签；其余用中性标签 */
 function isDestructive(action: string): boolean {
-  return action === 'user.delete' || action === 'invite.delete'
-}
-
-/** 时间显示到秒：审计要能对上具体是哪一刻的操作 */
-function formatTime(value: string): string {
-  return value ? value.replace('T', ' ').slice(0, 19) : '—'
+  return DESTRUCTIVE_ACTIONS.has(action)
 }
 
 async function load() {
@@ -90,7 +110,7 @@ onMounted(load)
           </thead>
           <tbody>
             <tr v-for="item in items" :key="item.id">
-              <td class="tnum text-xs">{{ formatTime(item.ts) }}</td>
+              <td class="tnum text-xs">{{ formatLocalTime(item.ts) }}</td>
               <td class="font-bold text-ink">{{ item.actor_name }}</td>
               <td>
                 <span

@@ -241,22 +241,19 @@ def test_daily_counts_projection_is_a_frozen_dataclass(client):
     数字不能跟着变。
     """
     from dataclasses import is_dataclass
+    from datetime import date
 
     from backend.core.engine import session_scope
-    from backend.repositories.admin_repo import AdminStatsRepository, _utc_day_bounds
+    from backend.repositories.admin_repo import AdminStatsRepository
 
     _as_admin(client)
     owner_id = _user_id("root")
     _job(owner_id, status="succeeded", prompt_tokens=7, completion_tokens=3)
     _job(owner_id, status="failed", error_code="LLM_UPSTREAM_ERROR")
 
-    from datetime import date, timedelta as _timedelta
-
     today = utc_now().date()
     with session_scope() as session:
-        counts = AdminStatsRepository(session)._count_one_day(  # noqa: SLF001 - 见 docstring
-            *_utc_day_bounds(today, _timedelta(0))
-        )
+        counts = AdminStatsRepository(session).daily(days=1, tz_offset_minutes=0)[-1]
         assert is_dataclass(counts) and counts.__dataclass_params__.frozen, (
             "单日计数必须是 frozen dataclass（同文件 `JobMetrics` 的写法）"
         )

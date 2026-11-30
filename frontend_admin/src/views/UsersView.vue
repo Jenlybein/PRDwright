@@ -16,6 +16,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import AdminModal from '@/components/AdminModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { formatLocalTime } from '@/format'
 
 import {
   createUser,
@@ -364,11 +365,6 @@ async function onRevokeSessions(user: AdminUser) {
   )
 }
 
-/** 时间只显示到日：后台关心的是「什么时候注册的」，不是精确到毫秒 */
-function formatDate(value: string): string {
-  return value ? value.slice(0, 10) : '—'
-}
-
 function totalTokens(user: AdminUser): number {
   return user.prompt_tokens + user.completion_tokens
 }
@@ -418,7 +414,7 @@ function totalTokens(user: AdminUser): number {
                   <span v-if="user.id === currentUserId" class="brut-tag brut-tag-slab">本人</span>
                 </div>
               </td>
-              <td class="tnum text-xs">{{ formatDate(user.created_at) }}</td>
+              <td class="tnum text-xs">{{ formatLocalTime(user.created_at) }}</td>
               <td class="tnum">{{ user.task_count }}</td>
               <td class="tnum">{{ totalTokens(user).toLocaleString() }}</td>
               <td>

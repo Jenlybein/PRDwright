@@ -28,7 +28,7 @@ from conftest import model_providers as ModelProviderRepository, system_config a
 from backend.services import admin_config_service, auth_service
 
 # 全部新增端点。参数化比逐条写更值：这张表本身就是「该挂守卫的端点清单」。
-_GET_PATHS = ["/api/admin/config", "/api/admin/config/effective", "/api/admin/providers", "/api/admin/providers/presets"]
+_GET_PATHS = ["/api/admin/config", "/api/admin/providers", "/api/admin/providers/presets"]
 # ⚠️ 这里的 id 可以是不存在的：`require_admin` 是依赖，先于路径参数解析生效，
 # 所以拿到的仍是 403 而不是 404——正是要验的那件事。
 _WRITE_CALLS = [
@@ -163,8 +163,8 @@ def test_patch_applies_and_changes_revision(client):
     assert items["doc_review_max_tokens"]["source"] == "db"
     assert data["revision"] != before["revision"]
 
-    # 独立复核：再拉一次，值必须仍是新的（排除「响应体是回声」）
-    again = client.get("/api/admin/config/effective").json()
+    # 独立复核：再拉一次 `/api/admin/config`，值必须仍是新的（排除「响应体是回声」）
+    again = client.get("/api/admin/config").json()
     items2 = {item["key"]: item for g in again["groups"] for item in g["items"]}
     assert items2["doc_review_max_tokens"]["value"] == 3000
 

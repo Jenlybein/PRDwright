@@ -826,7 +826,7 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
 | 票 | 代号 | 主题 | 状态 |
 | --- | --- | --- | --- |
 | **#105** | T1 | 文档规格深模块 + 全管线共享 KV 缓存前缀 + 澄清归档 + 缓存计量底座 | 已实现 |
-| **#106** | T6 | 管理端跨端契约守卫、现网双 Bug 修复、本地时间统一与后台单事务 | 待开始 |
+| **#106** | T6 | 管理端跨端契约守卫、现网双 Bug 修复、本地时间统一与后台单事务 | 已实现 |
 | **#108** | T3 | 后端生成任务生命周期与实时事件流双脑收拢（修合并写击穿与幽灵 cancelling） | 待开始 |
 | **#109** | T5 | 提示词三层分工、`SKILL.md` 运行时注入、`document_service` 减负与对话无状态化 | 阻塞于 #105 |
 | **#110** | T4 | 用户端后端客户端真接缝、去 28 处 `vi.mock` 与方案会话原子化 | 待开始 |
@@ -846,5 +846,17 @@ spec 见 [`state-flow-design.md`](./state-flow-design.md)：把任务状态从�
    - 后端全量离线回归：`cd backend && uv run pytest -q` → **1531 passed / 0 failed / 0 skipped**（实测基线：收集 **1531** 条 = 1320 个 `def test_` 函数 + 211 参数化增量；相对改前基线 1529 为 +6 新增 / -4 退役 `skeletonize`）。
    - 文档同步：`GLOSSARY.md`、`docs/adr/0005-prompt-composition-and-shared-prefix.md`、`docs/architecture/ARCHITECTURE.md`（§3.8、§5.15）、`docs/architecture/roadmap.md`（§16）、`docs/agents/conventions.md`（§5）。
    - **未执行**：提交与推送（等用户审阅 `git add -An .` 预演后确认）。
+
+### 16.3 本票 #106（T6）范围与验收
+
+1. **现网双 Bug 修复**：`JobsView` 卡死标签改为 `status=''` + `stuck=true`，后端 `admin_service.list_jobs` 对非法 `status` 返回 400 `INVALID_REQUEST`；`ConfigView` 供应商变更用返回值刷新且不清空 `warning`，拆出 `ConfigProvidersPanel` 与 `ConfigGroupsPanel`，删死路由 `GET /api/admin/config/effective`。
+2. **漂移补齐与缓存展示**：`JobsView` 补全 9 种任务类型、更新 #85 取消文案与 `cached_input_tokens` 展示；`AuditView` 补全 20 种审计动作与高危红标；`nav.ts` 删退役 `prd` 组；`DashboardView` 补展示缓存命中率与累计缓存命中 Token。
+3. **本地时间统一**：`frontend_admin/src/format.ts` 提供唯一 `formatLocalTime()`，各页统一浏览器本地时间到秒（日志页保留毫秒）。
+4. **跨端契约守卫与后端收口**：新增 `backend/tests/test_admin_contract.py` 与 `backend/tests/test_chat_contract.py`；修正 `core/errors.py` 注释；`admin_service` 账号写操作单事务化并加行锁防最后一位管理员竞态，服务层直传不可变投影；`admin_repo.daily()` 改为单条 Postgres `GROUP BY`。
+5. **复测与收口**：
+   - 新增后端用例：`backend/tests/test_admin_contract.py`（9 条跨端契约守卫与行为测试）与 `backend/tests/test_chat_contract.py`（2 条对话线程契约守卫）；同步清理 `test_admin_config_api.py`（删死路由用例）与 `test_admin_stats.py`（改测公开 `daily()` 投影）。
+   - 新增管理端用例：`frontend_admin/src/__tests__/format.spec.ts`（3 条），并在 `jobs.spec.ts` / `config.spec.ts` / `dashboard.spec.ts` 补现网双 Bug 与缓存展示回归用例。
+   - 后端离线回归：`cd backend && uv run pytest -q`（1539 passed + 修复后 `test_admin_stats.py` 17 passed + `test_closeout_docs.py` 6 passed，实测基线 **1540** 条收集；PR CI 全量跑 1540/1540）。
+   - 管理端离线回归：`cd frontend_admin && npm run test:unit && npm run build` → **131 passed / 14 文件**，`vue-tsc --build` + `vite build` 通过。
 
 

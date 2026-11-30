@@ -12,6 +12,7 @@ import { onMounted, ref } from 'vue'
 
 import AdminModal from '@/components/AdminModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { formatLocalTime } from '@/format'
 
 import {
   createInvite,
@@ -99,10 +100,6 @@ function isExhausted(invite: AdminInvite): boolean {
 
 function usageText(invite: AdminInvite): string {
   return invite.max_uses === 0 ? `${invite.used_count} / 不限` : `${invite.used_count} / ${invite.max_uses}`
-}
-
-function formatDate(value: string | null): string {
-  return value ? value.slice(0, 10) : '长期有效'
 }
 </script>
 
@@ -199,7 +196,9 @@ function formatDate(value: string | null): string {
                 </span>
               </td>
               <td class="tnum">{{ usageText(invite) }}</td>
-              <td class="tnum text-xs">{{ formatDate(invite.expires_at) }}</td>
+              <td class="tnum text-xs">
+                {{ formatLocalTime(invite.expires_at, { fallback: '长期有效' }) }}
+              </td>
               <td>{{ invite.note || '—' }}</td>
               <td>
                 <span

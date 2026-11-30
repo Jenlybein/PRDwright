@@ -43,6 +43,8 @@ export interface AdminStats {
   /** 已定稿（七态里的 succeeded；不再叫 completed） */
   succeeded_count: number
   prompt_tokens: number
+  /** KV 缓存命中输入 Token 合计（票 #106） */
+  cached_input_tokens: number
   completion_tokens: number
   // --- 四个数字（票 #89）---
   /** 当前排队中的任务数（`pending`，含在退避等待里、尚未到期的行） */
@@ -585,6 +587,8 @@ export interface AdminJob {
   /** 已停更分钟数；仅 is_stuck 时有意义 */
   stuck_minutes: number
   prompt_tokens: number
+  /** KV 缓存命中输入 Token 合计（票 #106） */
+  cached_input_tokens: number
   completion_tokens: number
   error_code: string
   error_message: string

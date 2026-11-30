@@ -78,9 +78,9 @@ function item(overrides: Record<string, unknown> = {}) {
 function groups(): ConfigGroup[] {
   return [
     {
-      key: 'prd',
-      label: '分章节生成',
-      help: '控制逐章撰写的节奏',
+      key: 'review',
+      label: '审核与改写',
+      help: '控制审核强度与改写策略',
       items: [
         item(),
         item({
@@ -216,15 +216,9 @@ async function renderProviders(cfg = config(), list = providerList()) {
   return (await mountAt('?sec=model', cfg, list)).wrapper
 }
 
-/** 五个后端分组各放一项，用来验「这个分区里该有谁、不该有谁」 */
+/** 四个后端分组各放一项，用来验「这个分区里该有谁、不该有谁」 */
 function allGroups(): ConfigGroup[] {
   return [
-    {
-      key: 'prd',
-      label: '分章节生成',
-      help: '',
-      items: [item({ key: 'prd_pipeline_concurrency', label: '并发章节数' })],
-    },
     {
       key: 'review',
       label: '审核与改写',
@@ -343,8 +337,8 @@ describe('配置页', () => {
         revision: 'rev-1',
         groups: [
           {
-            key: 'prd',
-            label: '分章节生成',
+            key: 'review',
+            label: '审核与改写',
             help: '',
             items: [item({ value: 5, source: 'db' })],
           },
@@ -426,6 +420,35 @@ describe('配置页', () => {
     await vi.waitFor(() => {
       expect(activateMock).toHaveBeenCalledWith('cfg_nvidia1')
     })
+  })
+
+  it('激活缺密钥供应商后保留返回的 warning，不被全量 load() 清空（票 #106）', async () => {
+    const wrapper = await renderProviders(
+      config(),
+      providerList([
+        provider(),
+        provider({ id: 'cfg_nokey', name: '无密钥配置', active: false, key_present: false }),
+      ]),
+    )
+    const warning = '已切换到「无密钥配置」，但该配置尚未填写密钥，下一次生成会报错'
+    activateMock.mockResolvedValue({
+      ...providerList([
+        provider({ active: false }),
+        provider({ id: 'cfg_nokey', name: '无密钥配置', active: true, key_present: false }),
+      ]),
+      warning,
+    })
+    const callsBefore = providersMock.mock.calls.length
+
+    await wrapper.findAll('button').find((b) => b.text() === '设为使用中')!.trigger('click')
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('button').find((b) => b.text() === '确认切换')!.trigger('click')
+
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain(warning)
+    })
+    // 列表直接消费 activateProvider 返回值，不再重复调 fetchProviders
+    expect(providersMock.mock.calls.length).toBe(callsBefore)
   })
 
   it('列表里只有使用中的那一条带「使用中」，其余是「待命」', async () => {
@@ -715,18 +738,18 @@ describe('配置页 · 分区', () => {
     const cases: Array<{ sec: string; wanted: string[]; unwanted: string[] }> = [
       {
         sec: 'generation',
-        wanted: ['并发章节数', '审核开关'],
+        wanted: ['审核开关'],
         unwanted: ['调用超时秒数', '每日生成上限', '登录失败限流', '测试连接'],
       },
       {
         sec: 'budget',
         wanted: ['调用超时秒数', '每日生成上限'],
-        unwanted: ['并发章节数', '审核开关', '登录失败限流'],
+        unwanted: ['审核开关', '登录失败限流'],
       },
       {
         sec: 'security',
         wanted: ['登录失败限流'],
-        unwanted: ['并发章节数', '调用超时秒数', '每日生成上限'],
+        unwanted: ['审核开关', '调用超时秒数', '每日生成上限'],
       },
     ]
 

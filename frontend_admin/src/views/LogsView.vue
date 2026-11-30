@@ -20,6 +20,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import AdminModal from '@/components/AdminModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import { formatLocalTime } from '@/format'
 
 import { fetchLogs, messageOf, type AdminLog, type LogQuery } from '@/services/adminService'
 
@@ -114,24 +115,6 @@ function dotClass(level: string): string {
     default:
       return 'bg-muted'
   }
-}
-
-/**
- * 时间显示到毫秒，且**转成本地时区**。
- *
- * ⚠️ 后端存的是 UTC（`...Z`），直接截字符串会让东八区用户看到 8 小时前的时刻——
- * 表现为「明明刚发生的日志，时间却是昨天下午」，而这正是排查时最先看的一列。
- * 所以必须 `new Date()` 解析后按本地时区重排，不能对 ISO 串做字符串裁剪。
- */
-function formatTime(value: string): string {
-  if (!value) return '—'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  // 毫秒单独补：同一秒内先后发生的两条日志，靠它才分得清顺序
-  return `${date} ${time}.${String(d.getMilliseconds()).padStart(3, '0')}`
 }
 
 function buildQuery(): LogQuery {
@@ -375,7 +358,7 @@ onMounted(load)
                   :class="rowClass(item.level)"
                   @click="openedLog = item"
                 >
-                  <td class="tnum text-xs">{{ formatTime(item.ts) }}</td>
+                  <td class="tnum text-xs">{{ formatLocalTime(item.ts, { withMs: true }) }}</td>
                   <td>
                     <span class="flex items-center gap-1.5">
                       <span
@@ -455,7 +438,7 @@ onMounted(load)
           <span class="brut-tag" :class="openedLog.level === 'ERROR' ? 'brut-tag-danger' : 'brut-tag-slab'">
             {{ openedLog.level }}
           </span>
-          <span class="tnum text-subtle">{{ formatTime(openedLog.ts) }}</span>
+          <span class="tnum text-subtle">{{ formatLocalTime(openedLog.ts, { withMs: true }) }}</span>
         </p>
       </template>
 

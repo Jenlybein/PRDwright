@@ -52,6 +52,7 @@ function job(overrides: Partial<AdminJob> = {}): AdminJob {
     is_stuck: false,
     stuck_minutes: 0,
     prompt_tokens: 100,
+    cached_input_tokens: 0,
     completion_tokens: 50,
     error_code: '',
     error_message: '',
@@ -165,8 +166,8 @@ describe('任务监控页', () => {
     expect(cancelMock).not.toHaveBeenCalled()
     // 标题里的任务号就是「你要取消的是哪一个」的确认依据
     expect(wrapper.text()).toContain('取消任务 #1')
-    // 后果说明必须在：文档任务不保留半截正文，这句是取消前的最后一道提示
-    expect(wrapper.text()).toContain('不会保留半截正文')
+    // 后果说明必须在：已生成的部分内容留在任务记录里，不写入文档新版本（#85 口径）
+    expect(wrapper.text()).toContain('不会写入文档新版本')
   })
 
   it('确认后才真正取消，并提示已取消', async () => {
@@ -236,8 +237,8 @@ describe('任务监控页', () => {
       stuck: '1',
     })
 
-    // 「只含卡死任务」由后端的服务端判据筛（stuck=true），不是前端拿一页列表再过滤
-    expect(jobsMock.mock.calls[0]![0]).toMatchObject({ stuck: true })
+    // 「只含卡死任务」由后端的服务端判据筛（stuck=true 且 status 为空，绝不把 'stuck' 当 status 传）
+    expect(jobsMock.mock.calls[0]![0]).toMatchObject({ status: '', stuck: true })
     const tab = wrapper.findAll('button').find((b) => b.text() === '卡死')
     expect(tab, '卡死标签必须存在，否则点进来会落在「在飞」').toBeTruthy()
     expect(tab!.attributes('aria-pressed')).toBe('true')
@@ -250,6 +251,7 @@ describe('任务监控页', () => {
     await button(wrapper, '卡死').trigger('click')
     await vi.waitFor(() =>
       expect(jobsMock.mock.calls[jobsMock.mock.calls.length - 1]![0]).toMatchObject({
+        status: '',
         stuck: true,
       }),
     )
@@ -260,6 +262,27 @@ describe('任务监控页', () => {
         jobsMock.mock.calls[jobsMock.mock.calls.length - 1]![0],
       ).not.toMatchObject({ stuck: true }),
     )
+  })
+
+  it('详情与列表展示缓存命中数，并覆盖全部 9 种任务类型中文名', async () => {
+    const { wrapper } = await render([
+      job({ id: 10, kind: 'review_fix', prompt_tokens: 4000, cached_input_tokens: 2800 }),
+      job({ id: 11, kind: 'auto_clarify' }),
+      job({ id: 12, kind: 'clarify' }),
+      job({ id: 13, kind: 'review' }),
+    ])
+
+    const text = wrapper.text()
+    expect(text).toContain('按结论修复')
+    expect(text).toContain('AI 自行澄清')
+    expect(text).toContain('澄清改写')
+    expect(text).toContain('重新审核')
+    expect(text).toContain('缓存 2,800')
+
+    await wrapper.findAll('button').find((b) => b.text() === '详情')!.trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('缓存命中')
+    expect(wrapper.text()).toContain('2,800')
   })
 
   it('开启自动刷新后按 10 秒重新拉取', async () => {

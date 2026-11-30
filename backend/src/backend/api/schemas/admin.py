@@ -43,6 +43,7 @@ class AdminStatsResponse(BaseModel):
     task_count: int = Field(description="生成任务总数（含失败、取消等所有状态）")
     succeeded_count: int = Field(description="已定稿（`succeeded`）任务数")
     prompt_tokens: int = Field(description="输入 Token 合计")
+    cached_input_tokens: int = Field(default=0, description="KV 缓存命中输入 Token 合计")
     completion_tokens: int = Field(description="输出 Token 合计")
     # --- 四个数字（票 #89）---
     queue_count: int = Field(
@@ -354,7 +355,12 @@ class AdminJobItem(BaseModel):
     id: int = Field(description="任务 ID")
     owner_id: int = Field(description="归属用户 ID")
     owner_name: str = Field(description="归属用户名")
-    kind: str = Field(description="任务类型：prd / api_docs / prompts / optimize / chat")
+    kind: str = Field(
+        description=(
+            "任务类型：prd / api_docs / prompts / optimize / clarify / "
+            "auto_clarify / review / review_fix / chat"
+        )
+    )
     status: str = Field(
         description=(
             "任务状态（七值）：pending / running / cancelling / succeeded / "
@@ -373,6 +379,7 @@ class AdminJobItem(BaseModel):
         description="已卡死的分钟数（停更分钟数，至少 1）；仅 is_stuck 为 true 时有意义"
     )
     prompt_tokens: int = Field(description="输入 Token")
+    cached_input_tokens: int = Field(default=0, description="KV 缓存命中输入 Token")
     completion_tokens: int = Field(description="输出 Token")
     error_code: str = Field(description="失败原因码（如 LEASE_EXPIRED / LLM_UPSTREAM_ERROR）；取消 / 被取代为空串")
     error_message: str = Field(description="终态错误说明")
