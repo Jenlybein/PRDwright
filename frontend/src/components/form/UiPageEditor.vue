@@ -113,7 +113,7 @@ function runImport(): void {
         <button
           type="button"
           title="删除该页面"
-          class="rounded-md px-2 py-1 text-xs font-medium text-subtle transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+          class="rounded-md px-2 py-1 text-xs font-medium text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-danger-surface hover:text-danger-fg"
           @click="remove(index)"
         >
           删除
@@ -137,7 +137,7 @@ function runImport(): void {
           />
           <p
             v-if="errors[errorKey(index, 'name')]"
-            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-600 dark:text-red-400"
+            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-danger-fg"
           >
             <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path
@@ -163,13 +163,13 @@ function runImport(): void {
             <span
               v-for="(module, moduleIndex) in page.modules"
               :key="`${module}-${moduleIndex}`"
-              class="inline-flex items-center gap-1 rounded-lg bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-700 ring-1 ring-primary-100 dark:bg-primary-950/40 dark:text-primary-300 dark:ring-primary-800/60"
+              class="inline-flex items-center gap-1 rounded-lg bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent ring-1 ring-accent-soft-line"
             >
               {{ module }}
               <button
                 type="button"
                 :title="`移除模块：${module}`"
-                class="px-2 py-1 text-primary-600 transition hover:text-red-600 dark:text-primary-300/70 dark:hover:text-red-400"
+                class="px-2 py-1 text-accent transition-colors duration-150 ease-[var(--ease-smooth)] hover:text-danger-fg"
                 @click="removeModule(index, moduleIndex)"
               >
                 ×
@@ -190,7 +190,7 @@ function runImport(): void {
             />
             <button
               type="button"
-              class="shrink-0 rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs font-medium text-muted transition hover:border-primary-400 hover:text-accent     "
+              class="shrink-0 rounded-lg border border-line-strong bg-surface px-3 py-2 text-xs font-medium text-muted transition-[border-color,color,transform] duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-accent active:scale-[0.97]"
               @click="addModule(index)"
             >
               添加模块
@@ -198,7 +198,7 @@ function runImport(): void {
           </div>
           <p
             v-if="errors[errorKey(index, 'modules')]"
-            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-600 dark:text-red-400"
+            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-danger-fg"
           >
             <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path
@@ -231,7 +231,7 @@ function runImport(): void {
     <!-- 添加页面卡片 -->
     <button
       type="button"
-      class="w-full rounded-xl border border-dashed border-line-strong px-4 py-2.5 text-xs font-medium text-subtle transition hover:border-primary-400 hover:text-primary-600   dark:hover:border-primary-500 dark:hover:text-primary-400"
+      class="w-full rounded-xl border border-dashed border-line-strong px-4 py-2.5 text-xs font-medium text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-accent"
       @click="add"
     >
       ＋ 添加页面
@@ -241,7 +241,7 @@ function runImport(): void {
     <div class="pt-0.5">
       <button
         type="button"
-        class="px-1 py-1 text-xs text-subtle underline-offset-2 transition hover:text-accent hover:underline"
+        class="px-1 py-1 text-xs text-subtle underline-offset-2 transition-colors duration-150 ease-[var(--ease-smooth)] hover:text-accent hover:underline"
         @click="showPaste = !showPaste"
       >
         {{ showPaste ? '收起批量粘贴' : '批量粘贴导入（可选）' }}
@@ -250,12 +250,12 @@ function runImport(): void {
         <textarea
           v-model="pasteText"
           rows="3"
-          class="w-full resize-y rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-sm leading-relaxed text-fg outline-none transition placeholder:text-subtle hover:border-line-strong focus:border-accent focus:bg-surface focus:ring-4 focus:ring-accent-soft-line      "
+          class="w-full resize-y rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-sm leading-relaxed text-fg outline-none transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle hover:border-line-strong focus:border-accent focus:bg-surface focus:ring-4 focus:ring-accent-soft-line"
           placeholder="每行一个页面：页面名｜模块1,模块2｜备注，例如：&#10;首页｜产品介绍,快速开始｜面向新用户"
         ></textarea>
         <button
           type="button"
-          class="rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-muted shadow-sm transition hover:border-primary-400 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50     "
+          class="rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-muted shadow-sm transition-[border-color,color,transform] duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-accent active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="!pasteText.trim()"
           @click="runImport"
         >

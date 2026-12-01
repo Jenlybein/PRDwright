@@ -253,26 +253,43 @@ onBeforeUnmount(stopTicker)
       </AppButton>
     </div>
 
-    <!-- 已用时：长生成时给一个「还在推进」的可感知信号，比转圈动画更有信息量。
-         只在确实计过时（>0）时出现，避免刚进入生成态就闪一个「已用时 0 秒」；
-         等待重试期间不展示——那段时间本来就没有执行者。 -->
-    <p
-      v-if="!waiting && generating && (elapsedMs ?? 0) > 0"
-      class="text-xs tabular-nums text-subtle"
+    <!-- 已用时 + 正常生成期取消入口 + 查看当前版本出口 -->
+    <div
+      v-if="!waiting && (generating || canViewCurrentVersion)"
+      class="flex flex-wrap items-center justify-between gap-2"
     >
-      已用时 {{ elapsedText }}
-    </p>
+      <div class="flex flex-wrap items-center gap-3">
+        <p
+          v-if="generating && (elapsedMs ?? 0) > 0"
+          class="text-xs tabular-nums text-subtle"
+        >
+          已用时 {{ elapsedText }}
+        </p>
 
-    <!-- 出口：先不读过程，回去读还没被重写的那一版（票 #68）。
-         修复是整篇重写，正文一直在长，有人此刻要的正是旧版而不是进度。 -->
-    <button
-      v-if="canViewCurrentVersion && !waiting"
-      type="button"
-      class="self-start text-xs text-brand-600 underline-offset-2 hover:underline"
-      @click="emit('viewCurrentVersion')"
-    >
-      查看当前版本
-    </button>
+        <!-- 出口：先不读过程，回去读还没被重写的那一版（票 #68）。
+             修复是整篇重写，正文一直在长，有人此刻要的正是旧版而不是进度。 -->
+        <button
+          v-if="canViewCurrentVersion"
+          type="button"
+          class="self-start text-xs text-accent underline-offset-2 hover:underline"
+          @click="emit('viewCurrentVersion')"
+        >
+          查看当前版本
+        </button>
+      </div>
+
+      <!-- 正常生成期间也要允许随时停止，而不只是退避等待期间 -->
+      <AppButton
+        v-if="generating"
+        variant="secondary"
+        size="sm"
+        :loading="cancelling"
+        :disabled="cancelling"
+        @click="emit('cancel')"
+      >
+        {{ cancelling ? '正在取消…' : '停止生成' }}
+      </AppButton>
+    </div>
 
     <!-- 生成 / 优化出错提示：非正常结尾（如被截断）时展示原因 -->
     <p

@@ -100,7 +100,7 @@ function runImport(): void {
         <button
           type="button"
           title="删除该功能"
-          class="rounded-md px-2 py-1 text-xs font-medium text-subtle transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+          class="rounded-md px-2 py-1 text-xs font-medium text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-danger-surface hover:text-danger-fg"
           @click="remove(index)"
         >
           删除
@@ -123,7 +123,7 @@ function runImport(): void {
           />
           <p
             v-if="errors[errorKey(index, 'name')]"
-            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-600 dark:text-red-400"
+            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-danger-fg"
           >
             <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path
@@ -151,7 +151,7 @@ function runImport(): void {
           />
           <p
             v-if="errors[errorKey(index, 'description')]"
-            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-red-600 dark:text-red-400"
+            class="mt-1.5 flex items-start gap-1.5 text-xs font-medium text-danger-fg"
           >
             <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path
@@ -183,7 +183,7 @@ function runImport(): void {
     <!-- 添加功能行 -->
     <button
       type="button"
-      class="w-full rounded-xl border border-dashed border-line-strong px-4 py-2.5 text-xs font-medium text-subtle transition hover:border-primary-400 hover:text-primary-600   dark:hover:border-primary-500 dark:hover:text-primary-400"
+      class="w-full rounded-xl border border-dashed border-line-strong px-4 py-2.5 text-xs font-medium text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-accent"
       @click="add"
     >
       ＋ 添加功能
@@ -193,7 +193,7 @@ function runImport(): void {
     <div class="pt-0.5">
       <button
         type="button"
-        class="px-1 py-1 text-xs text-subtle underline-offset-2 transition hover:text-accent hover:underline"
+        class="px-1 py-1 text-xs text-subtle underline-offset-2 transition-colors duration-150 ease-[var(--ease-smooth)] hover:text-accent hover:underline"
         @click="showPaste = !showPaste"
       >
         {{ showPaste ? '收起批量粘贴' : '批量粘贴导入（可选）' }}
@@ -202,12 +202,12 @@ function runImport(): void {
         <textarea
           v-model="pasteText"
           rows="3"
-          class="w-full resize-y rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-sm leading-relaxed text-fg outline-none transition placeholder:text-subtle hover:border-line-strong focus:border-accent focus:bg-surface focus:ring-4 focus:ring-accent-soft-line      "
+          class="w-full resize-y rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-sm leading-relaxed text-fg outline-none transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle hover:border-line-strong focus:border-accent focus:bg-surface focus:ring-4 focus:ring-accent-soft-line"
           placeholder="每行一个功能：功能名｜描述｜价值，例如：&#10;问卷填写｜分基础与进阶两组收集产品信息｜降低填写门槛"
         ></textarea>
         <button
           type="button"
-          class="rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-muted shadow-sm transition hover:border-primary-400 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50     "
+          class="rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-muted shadow-sm transition-[border-color,color,transform] duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-accent active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="!pasteText.trim()"
           @click="runImport"
         >

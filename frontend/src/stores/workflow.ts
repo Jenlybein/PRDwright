@@ -18,6 +18,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 
 import { CHAT_STAGES } from '@/types'
+import { smoothScrollBehavior } from '@/utils/motion'
 import type {
   ChatMessage,
   ChatStage,
@@ -484,7 +485,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
    */
   function goTo(target: ViewState): void {
     viewState.value = target
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    window.scrollTo({ top: 0, behavior: smoothScrollBehavior() })
   }
 
   /**

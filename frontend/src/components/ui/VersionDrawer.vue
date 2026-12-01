@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import AppButton from '@/components/ui/AppButton.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
@@ -154,8 +154,29 @@ function onKeydown(event: KeyboardEvent): void {
   emit('close')
 }
 
+const drawerEl = ref<HTMLElement | null>(null)
+let lastFocused: HTMLElement | null = null
+
+watch(
+  () => props.open,
+  async (open, wasOpen) => {
+    if (open) {
+      lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      await nextTick()
+      drawerEl.value?.focus()
+    } else if (wasOpen) {
+      await nextTick()
+      if (lastFocused && document.contains(lastFocused)) lastFocused.focus()
+      lastFocused = null
+    }
+  },
+)
+
 onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  lastFocused = null
+})
 </script>
 
 <template>
@@ -165,12 +186,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     预览态临时加宽到 640px——窄栏读长文档要频繁滚动，而这一段恰好是要读的正文。
   -->
   <aside
-    class="shell-version-drawer fixed right-0 top-0 z-30 flex flex-col overscroll-contain border-l border-line bg-surface shadow-xl transition-transform duration-[260ms] ease-[var(--ease-drawer)]"
+    ref="drawerEl"
+    tabindex="-1"
+    class="shell-version-drawer fixed right-0 top-0 z-30 flex flex-col overscroll-contain border-l border-line bg-surface shadow-xl outline-none transition-transform ease-[var(--ease-drawer)]"
     :class="[
-      open ? 'translate-x-0' : 'translate-x-full',
+      open ? 'translate-x-0 duration-[260ms]' : 'translate-x-full duration-[200ms]',
       previewing ? 'w-[640px] max-w-[92vw]' : 'w-[360px] max-w-[85vw]',
     ]"
     style="bottom: var(--shell-action-bar-h, 0px)"
+    :inert="!open ? true : undefined"
     :aria-hidden="!open"
     :aria-label="`${title} 的版本历史`"
   >
@@ -234,7 +258,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
       <!-- 版本元信息：第几版 · 怎么来的 · 什么时候 · 多长 · 备注 -->
       <div v-if="preview" class="space-y-1.5 border-b border-line bg-surface-2/60 px-4 py-2.5">
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5 tabular-nums">
           <span class="text-xs font-semibold text-fg">v{{ preview.versionNo }}</span>
           <AppBadge :variant="preview.isCurrent ? 'primary' : 'neutral'">
             {{ versionSourceLabel(preview.source) }}
@@ -244,7 +268,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                恢复 / 删除 / 预览这些动作照旧可用（标记不是禁用理由）。 -->
           <AppBadge v-if="preview.partial" variant="warning">部分完成</AppBadge>
           <span class="text-xs text-subtle">{{ relativeTime(preview.createdAt) }}</span>
-          <span class="text-xs text-subtle">· 约 {{ preview.content.length }} 字</span>
+          <span class="text-xs text-subtle">· 约 {{ preview.content.length.toLocaleString() }} 字</span>
         </div>
         <p v-if="preview.note" class="text-xs text-muted">{{ preview.note }}</p>
       </div>
@@ -336,7 +360,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             -->
             <div class="relative z-10 p-3" :class="version.isCurrent ? '' : 'pointer-events-none'">
               <div class="flex items-center justify-between gap-2">
-                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5 tabular-nums">
                   <span class="text-xs font-semibold text-fg">v{{ version.versionNo }}</span>
                   <AppBadge :variant="version.isCurrent ? 'primary' : 'neutral'">
                     {{ versionSourceLabel(version.source) }}
@@ -354,7 +378,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <p v-if="version.note" class="mt-1.5 text-xs text-muted">{{ version.note }}</p>
 
               <div class="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                <span class="text-xs text-subtle">约 {{ version.contentLength }} 字</span>
+                <span class="text-xs tabular-nums text-subtle">约 {{ version.contentLength.toLocaleString() }} 字</span>
 
                 <!-- 当前版本：只说一句为什么没有动作，不摆两个点了没用的按钮 -->
                 <span v-if="version.isCurrent" class="text-xs text-subtle">

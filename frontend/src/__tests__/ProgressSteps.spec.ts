@@ -35,7 +35,7 @@ function mountSteps(overrides: Partial<{ currentIndex: number; reachedIndex: num
   })
 }
 
-/** 按文案找那一步（进度条上的步骤是带 @click 的 div，不是 button） */
+/** 按文案找那一步（进度条上的步骤是原生 button） */
 function stepItem(wrapper: VueWrapper, label: string) {
   const item = wrapper.findAll('nav li').find((li) => li.text().includes(label))
   if (!item) throw new Error(`未找到进度步骤：${label}`)
@@ -44,7 +44,7 @@ function stepItem(wrapper: VueWrapper, label: string) {
 
 /** 点击某一步 */
 async function clickStep(wrapper: VueWrapper, label: string): Promise<void> {
-  await stepItem(wrapper, label).find('div').trigger('click')
+  await stepItem(wrapper, label).find('button').trigger('click')
 }
 
 /** 各步徽章上的文字：里程碑是序号，对话那一段是图标（因此为空串） */

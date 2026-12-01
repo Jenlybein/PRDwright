@@ -83,27 +83,27 @@ interface EntryGroup {
  */
 const ICONS: Record<EntryMode, Pick<EntryOption, 'iconWrap' | 'iconColor' | 'iconPath'>> = {
   structured: {
-    iconWrap: 'bg-surface-2 group-hover:bg-primary-100',
-    iconColor: 'text-primary-700',
+    iconWrap: 'bg-surface-2 group-hover:bg-accent-soft',
+    iconColor: 'text-accent',
     iconPath:
       'M4 4a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293L15.707 5.5a1 1 0 0 1 .293.707V16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4Zm7 1.5V7h1.5L11 5.5ZM7 9a1 1 0 0 0 0 2h6a1 1 0 1 0 0-2H7Zm0 3a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2H7Z',
   },
   'prd-quick': {
-    iconWrap: 'bg-surface-2 group-hover:bg-primary-100',
-    iconColor: 'text-primary-700',
+    iconWrap: 'bg-surface-2 group-hover:bg-accent-soft',
+    iconColor: 'text-accent',
     iconPath:
       'M11.3 1.046A1 1 0 0 1 12 2v5h4a1 1 0 0 1 .82 1.573l-7 10A1 1 0 0 1 8 18v-5H4a1 1 0 0 1-.82-1.573l7-10a1 1 0 0 1 1.12-.381Z',
   },
   'prompt-debug': {
-    iconWrap: 'bg-surface-2 group-hover:bg-primary-100',
-    iconColor: 'text-primary-700',
+    iconWrap: 'bg-surface-2 group-hover:bg-accent-soft',
+    iconColor: 'text-accent',
     // 尖括号：提示词套件本质上是给模型看的「代码」
     iconPath:
       'M6.28 5.22a.75.75 0 0 1 0 1.06L2.56 10l3.72 3.72a.75.75 0 0 1-1.06 1.06L.97 10.53a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Zm7.44 0a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L17.44 10l-3.72-3.72a.75.75 0 0 1 0-1.06Z',
   },
   'prd-and-api-paste': {
-    iconWrap: 'bg-surface-2 group-hover:bg-primary-100',
-    iconColor: 'text-primary-700',
+    iconWrap: 'bg-surface-2 group-hover:bg-accent-soft',
+    iconColor: 'text-accent',
     // 两条叠起来的块：这份入口比上一个多带一份材料
     iconPath:
       'M4 3h12a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm0 9h12a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z',
@@ -197,7 +197,7 @@ const ARROW_ICON =
               </span>
               <!-- 箭头待在标题行内，默认最弱；悬停才转强调色并右移一点，不与标题同权重 -->
               <svg
-                class="h-4 w-4 shrink-0 text-subtle transition group-hover:translate-x-0.5 group-hover:text-accent"
+                class="h-4 w-4 shrink-0 text-subtle transition-[transform,color] duration-150 ease-[var(--ease-smooth)] group-hover:translate-x-0.5 group-hover:text-accent"
                 viewBox="0 0 20 20"
                 fill="currentColor"
                 aria-hidden="true"

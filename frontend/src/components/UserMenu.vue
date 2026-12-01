@@ -51,7 +51,7 @@ onBeforeUnmount(() => document.removeEventListener('click', handleOutsideClick))
   <div ref="root" class="relative">
     <button
       type="button"
-      class="flex w-full items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-body shadow-sm transition hover:border-accent hover:text-fg"
+      class="flex w-full items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-xs font-medium text-body shadow-sm transition-[border-color,color,transform] duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-fg active:scale-[0.98]"
       :aria-expanded="menuOpen"
       :aria-label="auth.isLoggedIn ? `已登录：${auth.displayName}` : '登录'"
       @click="handleClick"
@@ -68,7 +68,7 @@ onBeforeUnmount(() => document.removeEventListener('click', handleOutsideClick))
 
       <svg
         v-if="auth.isLoggedIn"
-        class="h-3 w-3 text-subtle transition"
+        class="h-3 w-3 text-subtle transition-transform duration-150 ease-[var(--ease-smooth)]"
         :class="menuOpen ? 'rotate-180' : ''"
         viewBox="0 0 20 20"
         fill="currentColor"
@@ -98,7 +98,7 @@ onBeforeUnmount(() => document.removeEventListener('click', handleOutsideClick))
         </div>
         <button
           type="button"
-          class="w-full px-3 py-2 text-left text-xs text-body transition hover:bg-danger-surface hover:text-danger-fg"
+          class="w-full px-3 py-2 text-left text-xs text-body transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-danger-surface hover:text-danger-fg"
           @click="handleLogout"
         >
           退出登录

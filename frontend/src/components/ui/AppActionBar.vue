@@ -1,3 +1,11 @@
+<script lang="ts">
+/**
+ * 模块级归属标记：同一屏里可能同时挂着不止一条底栏（例如 `RequirementsForm` 用 `v-show` 常驻）。
+ * 必须放在模块级（而非 `<script setup>` 实例内），才能跨多条底栏实例协调谁当前持有 `--shell-action-bar-h`。
+ */
+let owner: HTMLElement | null = null
+</script>
+
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -60,27 +68,26 @@ const props = withDefaults(
  * 写成一个几何变量后，`<main>` 的留白与窄屏浮动按钮的避让都按它算，两处都不必知道底栏此刻多高。
  */
 const root = ref<HTMLElement | null>(null)
+/** 当前底栏是否可见（`v-show` 隐藏后清零，避免窄屏 `.shell-fab` 误判页面仍有底栏） */
+const isVisible = ref(false)
 
 /** 尺寸监听器；测试环境（jsdom）没有 ResizeObserver，保持 undefined */
 let observer: ResizeObserver | undefined
 
-/**
- * 当前在写这个变量的那条底栏。
- *
- * 同一屏里**可能同时挂着不止一条底栏**：表单页用 `v-show` 常驻（失配时不卸载），
- * 于是审阅阶段的 DOM 里既有可见的审阅底栏、也有一条 `display: none` 的表单底栏。
- * 隐藏那条的高度恒为 0，若任其写入，就会把可见底栏刚写好的值覆盖成 0——页面底部于是
- * 白白少了一截留白，长文档的最后一行被压住。因此只允许「渲染出来的那条」写，
- * 并用这个归属标记决定谁在卸载时负责清理。
- */
-let owner: HTMLElement | null = null
-
-/** 把当前高度写进 CSS 变量；未渲染（display:none / 尚未接入文档）时跳过 */
+/** 把当前高度写进 CSS 变量；不可见时清掉自身占用 */
 function syncHeight(): void {
   const el = root.value
   if (!el) return
-  // getClientRects 为空 = 这个盒子没有被渲染，此时 offsetHeight 恒为 0，写了就是污染
-  if (!el.getClientRects().length) return
+  // getClientRects 为空 = 这个盒子没有被渲染（如 v-show=false），此时不能占用高度变量
+  if (!el.getClientRects().length) {
+    isVisible.value = false
+    if (owner === el) {
+      owner = null
+      document.documentElement.style.removeProperty('--shell-action-bar-h')
+    }
+    return
+  }
+  isVisible.value = true
   owner = el
   document.documentElement.style.setProperty('--shell-action-bar-h', `${el.offsetHeight}px`)
 }
@@ -113,6 +120,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="root"
+    :data-visible="sticky ? (isVisible ? 'true' : 'false') : undefined"
     :class="
       sticky
         ? 'shell-action-bar fixed bottom-0 left-0 right-0 z-30 border-t border-line bg-surface/90 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:left-[var(--shell-sidebar-w)]'

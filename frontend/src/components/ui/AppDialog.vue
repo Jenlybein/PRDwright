@@ -55,10 +55,10 @@ function onKey(e: KeyboardEvent): void {
   const last = items[items.length - 1] as HTMLElement
   const active = document.activeElement
 
-  if (e.shiftKey && active === first) {
+  if (e.shiftKey && (active === first || active === panelEl.value || !panelEl.value.contains(active))) {
     e.preventDefault()
     last.focus()
-  } else if (!e.shiftKey && active === last) {
+  } else if (!e.shiftKey && (active === last || !panelEl.value.contains(active))) {
     e.preventDefault()
     first.focus()
   }
@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <Transition name="dialog">
+    <Transition name="dialog" :duration="{ enter: 220, leave: 150 }">
       <div
         v-if="modelValue"
         class="dialog-root fixed inset-0 z-50 flex items-center justify-center overscroll-contain p-4"
@@ -139,15 +139,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 遮罩只动透明度，面板带一点缩放：两者同时开始、一起收束。
-   面板是 transform-origin 的例外（弹窗不挂在触发按钮上，保持中心缩放）。 */
-.dialog-enter-active,
-.dialog-leave-active {
+/* 进场：遮罩 180ms / 面板 220ms；退场收快一拍（遮罩 140ms / 面板 150ms），
+   与 <Transition :duration="{ enter: 220, leave: 150 }"> 对齐，不再截断面板动画。 */
+.dialog-enter-active {
   transition: opacity 180ms var(--ease-smooth);
 }
-.dialog-enter-active .dialog-panel,
-.dialog-leave-active .dialog-panel {
+.dialog-leave-active {
+  transition: opacity 140ms var(--ease-smooth);
+}
+.dialog-enter-active .dialog-panel {
   transition: transform 220ms var(--ease-smooth);
+}
+.dialog-leave-active .dialog-panel {
+  transition: transform 150ms var(--ease-smooth);
 }
 .dialog-enter-from,
 .dialog-leave-to {

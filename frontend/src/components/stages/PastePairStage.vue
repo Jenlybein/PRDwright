@@ -88,7 +88,7 @@ function previewLine(text: string): string {
             id="field-pair-prd"
             ref="prdRef"
             rows="14"
-            class="w-full resize-y rounded-lg border px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none transition placeholder:text-subtle focus:ring-2"
+            class="w-full resize-y rounded-lg border px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:ring-2"
             :class="
               prdMissing
                 ? 'border-line-strong focus:border-accent focus:ring-accent-soft-line'
@@ -106,7 +106,7 @@ function previewLine(text: string): string {
             <p v-else-if="!looksLikeMarkdown" class="text-xs text-warning-fg">
               没检测到 Markdown 标题（`#`）。纯文本也能生成，只是章节结构可能不如原文清晰。
             </p>
-            <span class="shrink-0 text-xs text-subtle">{{ prdText.length }} 字</span>
+            <span class="shrink-0 text-xs tabular-nums text-subtle">{{ prdText.length.toLocaleString() }} 字</span>
           </div>
         </div>
 
@@ -119,14 +119,14 @@ function previewLine(text: string): string {
           <textarea
             id="field-pair-api-docs"
             rows="14"
-            class="w-full resize-y rounded-lg border border-line-strong px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none transition placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
+            class="w-full resize-y rounded-lg border border-line-strong px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
             placeholder="# 小账本 接口文档&#10;&#10;## 1. 记账&#10;POST /api/ledgers&#10;…"
             :value="apiDocsText"
             @input="emit('update:apiDocsText', ($event.target as HTMLTextAreaElement).value)"
           ></textarea>
 
           <div class="mt-1.5 flex flex-wrap items-start justify-between gap-2">
-            <span class="shrink-0 text-xs text-subtle">{{ apiDocsText.length }} 字</span>
+            <span class="shrink-0 text-xs tabular-nums text-subtle">{{ apiDocsText.length.toLocaleString() }} 字</span>
           </div>
         </div>
       </div>

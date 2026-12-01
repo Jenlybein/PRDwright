@@ -64,7 +64,7 @@ function tabTitle(stage: ChatStage): string | undefined {
       :key="stage"
       type="button"
       role="tab"
-      class="rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed"
+      class="rounded-lg px-3 py-1.5 text-xs font-medium transition-[background-color,color,transform] duration-150 ease-[var(--ease-smooth)] active:scale-[0.97] disabled:cursor-not-allowed disabled:active:scale-100"
       :class="tabClass(stage)"
       :aria-selected="stage === active"
       :disabled="isDisabled(stage)"

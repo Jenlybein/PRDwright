@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
@@ -33,13 +33,54 @@ const router = useRouter()
 
 /** 窄屏抽屉是否展开 */
 const drawerOpen = ref(false)
+/** 是否为桌面常驻宽度（>= 1024px）；窄屏收起时需给侧栏加 inert 防止焦点穿透 */
+const isDesktop = ref(true)
+const fabEl = ref<HTMLButtonElement | null>(null)
+const drawerCloseEl = ref<HTMLButtonElement | null>(null)
+let mediaQuery: MediaQueryList | null = null
+
+function onViewportChange(event: MediaQueryListEvent): void {
+  isDesktop.value = event.matches
+  if (event.matches) drawerOpen.value = false
+}
+
+function onDrawerKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && drawerOpen.value && !isDesktop.value) {
+    drawerOpen.value = false
+  }
+}
+
+watch(drawerOpen, async (open, wasOpen) => {
+  if (isDesktop.value) return
+  if (open) {
+    window.addEventListener('keydown', onDrawerKeydown)
+    await nextTick()
+    drawerCloseEl.value?.focus()
+  } else {
+    window.removeEventListener('keydown', onDrawerKeydown)
+    if (wasOpen) {
+      await nextTick()
+      fabEl.value?.focus()
+    }
+  }
+})
 
 /** 正在确认删除的方案 id；null 表示没有待确认的删除 */
 const pendingDeleteId = ref<number | null>(null)
 
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mediaQuery = window.matchMedia('(min-width: 1024px)')
+    isDesktop.value = mediaQuery.matches
+    mediaQuery.addEventListener?.('change', onViewportChange)
+  }
   // 未登录不拉列表：那只会换来一次 401 与无意义的弹窗
   if (auth.isLoggedIn && !solutions.loaded) void solutions.loadList()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onDrawerKeydown)
+  mediaQuery?.removeEventListener?.('change', onViewportChange)
 })
 
 /** 当前打开的方案在列表里的位置，用于高亮 */
@@ -82,8 +123,9 @@ function open(item: SolutionSummary): void {
     否则会被固定在底部的操作栏盖住（见 index.css 尾部的规则）。
   -->
   <button
+    ref="fabEl"
     type="button"
-    class="shell-fab fixed bottom-4 right-4 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-primary-600 text-white shadow-lg lg:hidden"
+    class="shell-fab fixed bottom-4 right-4 z-30 flex h-12 w-12 items-center justify-center rounded-full bg-primary-600 text-white shadow-lg transition-[transform,background-color,box-shadow] duration-150 ease-[var(--ease-smooth)] active:scale-[0.95] lg:hidden"
     aria-label="打开方案列表"
     @click="drawerOpen = true"
   >
@@ -106,12 +148,14 @@ function open(item: SolutionSummary): void {
   </Transition>
 
   <aside
+    :inert="!isDesktop && !drawerOpen ? true : undefined"
+    :aria-hidden="!isDesktop && !drawerOpen ? 'true' : undefined"
     :class="[
       'sidebar-surface flex flex-col border-line bg-surface/80 backdrop-blur',
       // 窄屏：抽屉；lg 以上：常驻左侧且 sticky，不随右侧内容滚动。
       // 宽度走 --shell-sidebar-w（index.css）：底部操作栏吸底时的左偏移引用同一个值。
-      'fixed inset-y-0 left-0 z-40 w-[var(--shell-sidebar-w)] border-r transition-transform duration-[260ms] ease-[var(--ease-drawer)] overscroll-contain lg:sticky lg:top-0 lg:bottom-auto lg:h-screen lg:self-start lg:z-auto lg:translate-x-0',
-      drawerOpen ? 'translate-x-0' : '-translate-x-full',
+      'fixed inset-y-0 left-0 z-40 w-[var(--shell-sidebar-w)] border-r transition-transform ease-[var(--ease-drawer)] overscroll-contain lg:sticky lg:top-0 lg:bottom-auto lg:h-screen lg:self-start lg:z-auto lg:translate-x-0',
+      drawerOpen ? 'translate-x-0 duration-[260ms]' : '-translate-x-full duration-[200ms]',
     ]"
     aria-label="方案列表"
   >
@@ -151,8 +195,9 @@ function open(item: SolutionSummary): void {
         <span class="text-xs font-medium text-muted">我的方案</span>
         <!-- 窄屏抽屉的收起按钮；lg 以上侧栏常驻，不需要 -->
         <button
+          ref="drawerCloseEl"
           type="button"
-          class="rounded-md p-1 text-subtle transition hover:bg-surface-2 hover:text-fg lg:hidden"
+          class="rounded-md p-1.5 text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-surface-2 hover:text-fg active:scale-[0.95] lg:hidden"
           aria-label="收起方案列表"
           @click="drawerOpen = false"
         >
@@ -184,7 +229,7 @@ function open(item: SolutionSummary): void {
         <li v-for="item in solutions.items" :key="item.id">
           <div
             :class="[
-              'group relative rounded-lg border-l-2 py-2 pl-2 pr-2.5 transition',
+              'group relative rounded-lg border-l-2 py-2 pl-2 pr-8 transition-colors duration-150 ease-[var(--ease-smooth)]',
               item.id === activeId
                 ? 'border-primary-500 bg-accent-soft ring-1 ring-accent-soft-line'
                 : 'border-transparent hover:bg-surface-2',
@@ -210,11 +255,16 @@ function open(item: SolutionSummary): void {
               </span>
             </button>
 
-            <!-- 删除按钮：hover 或当前项时出现，避免列表看起来全是叉号 -->
+            <!-- 删除按钮：当前项常显、触屏可见；仅带悬停指针的非当前项默认隐藏，扩至 p-2 方便点按 -->
             <button
               v-if="pendingDeleteId !== item.id"
               type="button"
-              class="absolute right-1.5 top-1.5 rounded-md p-1 text-subtle opacity-0 transition hover:bg-danger-surface hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+              :class="[
+                'absolute right-1 top-1 rounded-md p-2 text-subtle transition-[opacity,background-color,color] duration-150 ease-[var(--ease-smooth)] hover:bg-danger-surface hover:text-danger-fg focus-visible:opacity-100',
+                item.id === activeId
+                  ? 'opacity-100'
+                  : 'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100',
+              ]"
               :aria-label="`删除方案 ${item.title}`"
               @click.stop="confirmDelete(item)"
             >
@@ -236,14 +286,14 @@ function open(item: SolutionSummary): void {
               <span class="flex shrink-0 gap-1">
                 <button
                   type="button"
-                  class="rounded-md bg-danger px-2 py-0.5 text-xs font-medium text-on-accent transition hover:bg-danger/90"
+                  class="rounded-md bg-danger-solid px-2 py-0.5 text-xs font-medium text-white transition-colors duration-150 ease-[var(--ease-smooth)] hover:opacity-90 active:scale-[0.97]"
                   @click.stop="doDelete"
                 >
                   删除
                 </button>
                 <button
                   type="button"
-                  class="rounded-md px-2 py-0.5 text-xs text-body transition hover:bg-surface"
+                  class="rounded-md px-2 py-0.5 text-xs text-body transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-surface active:scale-[0.97]"
                   @click.stop="cancelDelete"
                 >
                   取消
@@ -270,10 +320,12 @@ function open(item: SolutionSummary): void {
 </template>
 
 <style scoped>
-/* 遮罩 180ms 淡入淡出；抽屉本体 260ms 走 --ease-drawer，两者同时收束 */
-.sidebar-backdrop-enter-active,
-.sidebar-backdrop-leave-active {
+/* 遮罩进场 180ms / 退场 140ms；抽屉本体进场 260ms / 退场 200ms 走 --ease-drawer */
+.sidebar-backdrop-enter-active {
   transition: opacity 180ms var(--ease-smooth);
+}
+.sidebar-backdrop-leave-active {
+  transition: opacity 140ms var(--ease-smooth);
 }
 .sidebar-backdrop-enter-from,
 .sidebar-backdrop-leave-to {

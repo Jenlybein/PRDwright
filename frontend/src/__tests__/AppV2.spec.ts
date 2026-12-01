@@ -372,11 +372,11 @@ async function clickButton(
  */
 const CLARIFY_ENTRY_TEXT = '前往澄清问题'
 
-/** 点击进度条上的某个步骤（步骤是带 @click 的 div，不是 button） */
+/** 点击进度条上的某个步骤（原生 button，支持键盘与 disabled 状态） */
 async function clickStep(wrapper: VueWrapper, label: string): Promise<void> {
   const item = wrapper.findAll('nav li').find((li) => li.text().includes(label))
   if (!item) throw new Error(`未找到进度步骤：${label}`)
-  await item.find('div').trigger('click')
+  await item.find('button').trigger('click')
 }
 
 /**
@@ -804,7 +804,7 @@ describe('AppV2 完整流程编排', () => {
     const wrapper = await mountApp()
     await submitSampleForm(wrapper)
 
-    const optionA = wrapper.findAll('button').find((item) => item.text().startsWith('A'))
+    const optionA = wrapper.findAll('button[role="radio"]').find((item) => item.text().startsWith('A'))
     expect(optionA, '后端下发了选项就应当渲染出可点的卡片').toBeTruthy()
     expect(optionA?.attributes('disabled')).toBeUndefined()
 
@@ -822,7 +822,7 @@ describe('AppV2 完整流程编排', () => {
     )
 
     // 作答之后它不再是最后一条消息：卡片整块消失，而不是留下点不动的只读卡片
-    const after = wrapper.findAll('button').find((item) => item.text().startsWith('A'))
+    const after = wrapper.findAll('button[role="radio"]').find((item) => item.text().startsWith('A'))
     expect(after).toBeUndefined()
   })
 
@@ -851,7 +851,10 @@ describe('AppV2 完整流程编排', () => {
     const wrapper = await mountApp()
     await submitSampleForm(wrapper)
 
-    await wrapper.findAll('button').find((item) => item.text().startsWith('A'))?.trigger('click')
+    await wrapper
+      .findAll('button[role="radio"]')
+      .find((item) => item.text().startsWith('A'))
+      ?.trigger('click')
     await clickButton(wrapper, '提交回答')
     await flushPromises()
 

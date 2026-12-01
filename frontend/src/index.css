@@ -60,6 +60,11 @@
   --shadow-pop: 0 10px 30px -6px rgb(28 25 23 / 0.2);
   --ease-smooth: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --duration-press: 150ms;
+  --duration-menu: 160ms;
+  --duration-backdrop: 180ms;
+  --duration-dialog: 220ms;
+  --duration-drawer: 260ms;
 }
 
 /* L2：语义令牌对外暴露为工具类（bg-surface / text-muted / border-line …）
@@ -80,6 +85,7 @@
   --color-accent-soft: var(--ui-accent-soft);
   --color-accent-soft-line: var(--ui-accent-soft-line);
   --color-danger: var(--ui-danger);
+  --color-danger-solid: var(--ui-danger-solid);
   --color-danger-surface: var(--ui-danger-surface);
   --color-danger-line: var(--ui-danger-line);
   --color-danger-fg: var(--ui-danger-fg);
@@ -122,6 +128,7 @@
   --ui-accent-soft: #fbede6;
   --ui-accent-soft-line: #e3bfa9;
   --ui-danger: #b3261e;
+  --ui-danger-solid: #b3261e;
   --ui-danger-surface: #fdecea;
   --ui-danger-line: #f0c4bd;
   --ui-danger-fg: #9b1c12;
@@ -158,6 +165,7 @@
   --ui-accent-soft: rgb(232 150 103 / 0.16);
   --ui-accent-soft-line: #8a3a1c;
   --ui-danger: #f87171;
+  --ui-danger-solid: #991b1b;
   --ui-danger-surface: rgb(127 29 29 / 0.3);
   --ui-danger-line: #7f1d1d;
   --ui-danger-fg: #fca5a5;
@@ -179,9 +187,10 @@
   html {
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-  }
-  html {
     font-family: var(--font-sans);
+    /* 键盘 Tab 滚动时为吸顶进度条与吸底操作栏留出缓冲，避免焦点元素被遮挡 */
+    scroll-padding-top: 5.5rem;
+    scroll-padding-bottom: calc(var(--shell-action-bar-h) + 1.5rem);
   }
   body {
     @apply bg-bg font-sans text-body;
@@ -205,27 +214,24 @@
     letter-spacing: -0.02em;
   }
 
-  /* 减少动态效果：去掉位移与弹跳，保留透明度 / 颜色的淡化——
-     「减少」不是「全关」，加载指示器仍要能表达「在转」。 */
+  /* 减少动态效果：去掉位移与弹跳，不强赋 transition-property 给所有节点，
+     保留环形加载旋转与「思考中」三点透明度呼吸。 */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
     *::after {
       animation-duration: 0.001ms !important;
       animation-iteration-count: 1 !important;
-      /* 只留淡化与颜色；位移类过渡因此瞬间到位 */
-      transition-property:
-        opacity,
-        color,
-        background-color,
-        border-color,
-        box-shadow !important;
       transition-duration: 120ms !important;
       scroll-behavior: auto !important;
     }
     /* 例外：环形加载是状态指示，不是会致晕的位移，保留旋转 */
     .app-spinner {
       animation: spin 1s linear infinite !important;
+    }
+    /* 例外：思考中三点只有透明度变化，无位移 */
+    .thinking-dot {
+      animation: thinking-dot 1.4s ease-in-out infinite !important;
     }
   }
 
@@ -257,7 +263,7 @@
  * 写在所有 @layer 之外：未分层样式的优先级高于分层样式，无需 !important 即可覆盖工具类。
  */
 @media (max-width: 63.99rem) {
-  html:has(.shell-action-bar) .shell-fab {
+  html:has(.shell-action-bar[data-visible="true"]) .shell-fab {
     bottom: calc(var(--shell-action-bar-h) + 1rem);
   }
 }
@@ -280,6 +286,36 @@
 }
 .entry-card:nth-child(2) {
   animation-delay: 40ms;
+}
+
+/* 交付完成页：徽章轻弹 + 三张交付卡片 0 / 45 / 80ms 非均匀错峰入场 */
+@keyframes done-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+.done-badge {
+  animation: done-badge-in 220ms var(--ease-smooth) backwards;
+}
+
+@keyframes done-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.done-card {
+  animation: done-card-in 260ms var(--ease-smooth) backwards;
+}
+.done-card:nth-child(1) {
+  animation-delay: 0ms;
+}
+.done-card:nth-child(2) {
+  animation-delay: 45ms;
+}
+.done-card:nth-child(3) {
+  animation-delay: 80ms;
 }
 
 /* 流式首字：80ms 轻浮现，只在第一条正文挂载时发生一次 */

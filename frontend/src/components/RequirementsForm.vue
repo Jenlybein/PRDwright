@@ -5,6 +5,7 @@ import type { MvpFeature, RequirementsSummary, UiPage } from '@/types'
 import type { FormState, ListKey, SectionConfig, FieldConfig, MvpFeatureItem, UiPageItem } from './form/types'
 import { normalizeList, parseMvpFeatures, parseModules, parsePages } from './form/parsers'
 import { rowErrorKey } from './form/fieldStyles'
+import { smoothScrollBehavior } from '@/utils/motion'
 import AppActionBar from '@/components/ui/AppActionBar.vue'
 import AppButton from '@/components/ui/AppButton.vue'
 import FormFieldRenderer from './form/FormFieldRenderer.vue'
@@ -665,7 +666,7 @@ function handleSubmit(): void {
     if (firstErrorKey) {
       const firstErrorEl = document.getElementById(`field-${firstErrorKey}`)
       if (firstErrorEl && typeof firstErrorEl.scrollIntoView === 'function') {
-        firstErrorEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        firstErrorEl.scrollIntoView({ behavior: smoothScrollBehavior(), block: 'center' })
       }
     }
     return
@@ -794,9 +795,9 @@ defineExpose({ getSummary: () => currentSummary.value })
 
       <!-- 操作成功的短暂提示，自动淡出 -->
       <Transition
-        enter-active-class="transition duration-200"
+        enter-active-class="transition-[opacity,transform] duration-200 ease-[var(--ease-smooth)]"
         enter-from-class="opacity-0 translate-y-1"
-        leave-active-class="transition duration-500"
+        leave-active-class="transition-[opacity,transform] duration-150 ease-[var(--ease-smooth)]"
         leave-to-class="opacity-0"
       >
         <span
@@ -856,13 +857,13 @@ defineExpose({ getSummary: () => currentSummary.value })
         <!-- 区块标题：点击折叠 / 展开 -->
         <button
           type="button"
-          class="flex w-full items-center justify-between gap-4 rounded-2xl px-5 py-4 text-left transition hover:bg-surface-2 sm:px-6"
+          class="flex w-full items-center justify-between gap-4 rounded-2xl px-5 py-4 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-smooth)] hover:bg-surface-2 active:scale-[0.99] sm:px-6"
           :aria-expanded="expanded[section.key]"
           @click="expanded[section.key] = !expanded[section.key]"
         >
           <span class="flex items-center gap-3">
             <span
-              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100 text-sm font-bold text-primary-700 dark:bg-primary-950/50 dark:text-primary-300"
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-sm font-bold text-accent"
             >
               {{ section.no }}
             </span>
@@ -880,8 +881,9 @@ defineExpose({ getSummary: () => currentSummary.value })
                   >有错误</span
                 >
               </span>
-              <span class="block text-xs text-subtle">
-                <template v-if="section.hint">{{ section.hint }} · </template>
+              <span class="block text-xs tabular-nums text-subtle">
+                <template v-if="section.hint">{{ section.hint }}</template>
+                <template v-if="section.hint && !expanded[section.key]"> · </template>
                 <template v-if="!expanded[section.key]">
                   已填 {{ filledCount(section) }}/{{ section.fields.length }}
                 </template>
@@ -889,7 +891,7 @@ defineExpose({ getSummary: () => currentSummary.value })
             </span>
           </span>
           <svg
-            class="h-4 w-4 shrink-0 text-subtle transition-transform"
+            class="h-4 w-4 shrink-0 text-subtle transition-transform duration-200 ease-[var(--ease-smooth)]"
             :class="expanded[section.key] ? 'rotate-180' : ''"
             viewBox="0 0 20 20"
             fill="currentColor"
@@ -903,11 +905,17 @@ defineExpose({ getSummary: () => currentSummary.value })
           </svg>
         </button>
 
-        <!-- 区块字段 -->
+        <!-- 区块字段：CSS Grid 折叠（展 220ms / 收 160ms）+ 收起态 inert 防焦点穿透 -->
         <div
-          v-show="expanded[section.key]"
-          class="space-y-5 border-t border-line px-5 pb-6 pt-5  sm:px-6"
+          class="grid transition-[grid-template-rows,opacity] ease-[var(--ease-smooth)]"
+          :class="
+            expanded[section.key]
+              ? 'grid-rows-[1fr] opacity-100 duration-[220ms]'
+              : 'grid-rows-[0fr] opacity-0 duration-[160ms]'
+          "
         >
+          <div class="overflow-hidden" :inert="!expanded[section.key] ? true : undefined">
+            <div class="space-y-5 border-t border-line px-5 pb-6 pt-5 sm:px-6">
           <div v-for="field in section.fields" :key="field.key">
             <!-- 普通控件：label 关联到控件 -->
             <label
@@ -964,7 +972,7 @@ defineExpose({ getSummary: () => currentSummary.value })
             <!-- 红色错误提示（字段级，如「至少添加一个目标用户角色」） -->
             <p
               v-if="errors[field.key]"
-              class="mt-2 flex items-start gap-1.5 text-xs font-medium text-red-600 dark:text-red-400"
+              class="mt-2 flex items-start gap-1.5 text-xs font-medium text-danger-fg"
             >
               <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                 <path
@@ -975,6 +983,8 @@ defineExpose({ getSummary: () => currentSummary.value })
               </svg>
               <span>{{ errors[field.key] }}</span>
             </p>
+          </div>
+            </div>
           </div>
         </div>
       </section>

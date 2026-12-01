@@ -66,8 +66,8 @@ const ALL_CARDS = computed<DoneCard[]>(() => [
     docType: 'prd',
     title: documentHeadingOf('prd'),
     state: 'review-prd',
-    iconWrap: 'bg-primary-50 dark:bg-primary-950/40',
-    iconColor: 'text-primary-600',
+    iconWrap: 'bg-accent-soft',
+    iconColor: 'text-accent',
     iconPath:
  'M4 4a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293L15.707 5.5a1 1 0 0 1 .293.707V16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4Zm7 1.5V7h1.5L11 5.5ZM7 9a1 1 0 0 0 0 2h6a1 1 0 1 0 0-2H7Zm0 3a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2H7Z',
     length: props.prdContent.length,
@@ -76,10 +76,10 @@ const ALL_CARDS = computed<DoneCard[]>(() => [
     docType: 'api-docs',
     title: documentHeadingOf('api-docs'),
     state: 'review-api-docs',
-    iconWrap: 'bg-primary-50 dark:bg-primary-950/40',
-    iconColor: 'text-primary-600',
+    iconWrap: 'bg-accent-soft',
+    iconColor: 'text-accent',
     iconPath:
- 'M2 4.75A2.75 2.75 0 0 1 4.75 2h6.5A.75.75 0 0 1 12 2v3.25h3.25a.75.75 0 0 1 .75.75v9.25A2.75 2.75 0 0 1 13.25 18h-8.5A2.75 2.75 0 0 1 2 15.25V4.75Zm8.5 3.5h3.5v-2.5h-3.5v2.5ZM6 7.75A.75.75 0 0 0 5.25 8.5v3a.75.75 0 0 0 1.5 0v-3A.75.75 0 0 0 6 7.75Zm3 0a.75.75 0 0 0-.75.75v3a.75.75 0 0 0 1.5 0v-3A.75.75 0 0 0 9 7.75Z',
+ 'M2 4.75A2.75 2.75 0 0 1 4.75 2h6.5A2.75 2.75 0 0 1 12 2v3.25h3.25a.75.75 0 0 1 .75.75v9.25A2.75 2.75 0 0 1 13.25 18h-8.5A2.75 2.75 0 0 1 2 15.25V4.75Zm8.5 3.5h3.5v-2.5h-3.5v2.5ZM6 7.75A2.75 2.75 0 0 0 5.25 8.5v3a2.75 2.75 0 0 0 1.5 0v-3A2.75 2.75 0 0 0 6 7.75Zm3 0a.75.75 0 0 0-.75.75v3a.75.75 0 0 0 1.5 0v-3A.75.75 0 0 0 9 7.75Z',
     length: props.apiDocsContent.length,
   },
   {
@@ -106,9 +106,9 @@ const headline = computed(() =>
 <template>
   <section class="space-y-4">
     <!-- 完成提示头 -->
-    <div class="rounded-2xl border border-line bg-surface p-6 text-center shadow-sm  ">
-      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-primary-50 dark:bg-primary-950/40">
-        <svg class="h-6 w-6 text-primary-600" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+    <div class="rounded-2xl border border-line bg-surface p-6 text-center shadow-sm">
+      <div class="done-badge mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-accent-soft">
+        <svg class="h-6 w-6 text-accent" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
           <path
             fill-rule="evenodd"
             d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.857-9.809a.75.75 0 0 0-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 1 1-1.06 1.061l2.5 2.5a.75.75 0 0 0 1.137-.089l4-5.5Z"
@@ -116,7 +116,7 @@ const headline = computed(() =>
           />
         </svg>
       </div>
-      <h2 class="mt-3 text-base font-semibold text-fg ">{{ headline }}</h2>
+      <h2 class="mt-3 text-base font-semibold text-fg">{{ headline }}</h2>
     </div>
 
     <!-- 三份文档卡片 -->
@@ -124,7 +124,7 @@ const headline = computed(() =>
       <article
         v-for="card in cards"
         :key="card.docType"
-        class="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-4 shadow-sm  "
+        class="done-card flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-4 shadow-sm"
       >
         <div class="flex min-w-0 items-center gap-3">
           <div
@@ -136,15 +136,17 @@ const headline = computed(() =>
             </svg>
           </div>
           <div class="min-w-0">
-            <h3 class="text-sm font-semibold text-fg ">{{ card.title }}</h3>
-            <p class="truncate text-xs text-subtle">{{ card.length }} 字符 · Markdown</p>
+            <h3 class="text-sm font-semibold text-fg">{{ card.title }}</h3>
+            <p class="truncate text-xs tabular-nums text-subtle">
+              {{ card.length.toLocaleString() }} 字符 · Markdown
+            </p>
           </div>
         </div>
         <div class="flex shrink-0 gap-2">
-          <AppButton variant="secondary" size="sm" @click="emit('view', card.state)">
+          <AppButton variant="ghost" size="sm" @click="emit('view', card.state)">
             查看
           </AppButton>
-          <AppButton variant="primary" size="sm" @click="emit('download', card.docType)">
+          <AppButton variant="secondary" size="sm" @click="emit('download', card.docType)">
             <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path fill-rule="evenodd" :d="DOWNLOAD_ICON" clip-rule="evenodd" />
             </svg>

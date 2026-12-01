@@ -165,7 +165,7 @@ function handlePaste(event: ClipboardEvent): void {
         <button
           type="button"
           title="删除该条"
-          class="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-subtle transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+          class="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-danger-surface hover:text-danger-fg"
           @click="removeItem(index)"
         >
           删除
@@ -174,7 +174,7 @@ function handlePaste(event: ClipboardEvent): void {
 
       <button
         type="button"
-        class="w-full rounded-xl border border-dashed border-line-strong px-4 py-2.5 text-xs font-medium text-subtle transition hover:border-primary-400 hover:text-primary-600   dark:hover:border-primary-500 dark:hover:text-primary-400"
+        class="w-full rounded-xl border border-dashed border-line-strong px-4 py-2.5 text-xs font-medium text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:border-accent hover:text-accent"
         @click="addItem"
       >
         ＋ {{ field.addLabel }}

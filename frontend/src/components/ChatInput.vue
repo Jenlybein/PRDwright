@@ -87,16 +87,19 @@ defineExpose({ focus })
 <template>
   <div :class="props.embedded ? '' : 'border-t border-line bg-surface/80 px-4 py-3 backdrop-blur-sm sm:px-6'">
     <div
-      class="flex items-end gap-2 rounded-2xl border bg-surface p-2 shadow-sm transition-colors"
+      class="flex items-end gap-2 rounded-2xl border bg-surface p-2 shadow-sm transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)]"
       :class="[
         props.embedded ? '' : 'mx-auto max-w-3xl',
-        props.loading ? 'border-line' : 'border-line-strong focus-within:border-primary-400',
+        props.loading
+          ? 'border-line'
+          : 'border-line-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft-line',
       ]"
     >
       <textarea
         ref="textareaRef"
         v-model="text"
         rows="1"
+        aria-label="输入澄清消息"
         :placeholder="props.placeholder"
         :disabled="props.loading"
         class="max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm leading-relaxed text-fg outline-none focus-visible:ring-0 focus-visible:ring-offset-0 placeholder:text-subtle disabled:cursor-not-allowed disabled:opacity-60"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import DocumentReview from '@/components/DocumentReview.vue'
 import AppActionBar from '@/components/ui/AppActionBar.vue'
@@ -109,6 +109,8 @@ const props = defineProps<{
   title: string
   /** 文档正文（Markdown 源码） */
   content: string
+  /** AI 优化等后台改写进行中的实时流式预览 */
+  streamingContent?: string
   /** 优化失败等非正常结尾的原因 */
   error?: string
   /** 当前所处的审阅阶段 */
@@ -352,25 +354,40 @@ function confirmUpdateStale(): void {
 
 /** 用户输入的优化指令 */
 const instruction = ref('')
+const optimizeInputRef = ref<HTMLInputElement | null>(null)
 
-/** 展开指令输入；没有正文时不展开（没有可优化的内容） */
+/** 展开指令输入并自动聚焦；没有正文时不展开（没有可优化的内容） */
 function openOptimize(): void {
   if (!doc.value?.draftContent.trim()) return
   optimizing.value = true
+  void nextTick(() => optimizeInputRef.value?.focus())
 }
 
 /** 收起指令输入并清空指令 */
 function cancelOptimize(): void {
+  if (props.updateBusy) return
   optimizing.value = false
   instruction.value = ''
 }
 
 /** 提交优化指令：原文与指令一起交给上层 */
 function submitOptimize(): void {
+  if (props.updateBusy) return
   const text = instruction.value.trim()
   if (!text || !doc.value) return
   emit('optimize', { content: doc.value.draftContent, instruction: text })
 }
+
+/** 优化任务从忙碌切回空闲且未报错时，自动收起指令输入栏 */
+watch(
+  () => props.updateBusy,
+  (busy, wasBusy) => {
+    if (wasBusy && !busy && !props.error && optimizing.value) {
+      optimizing.value = false
+      instruction.value = ''
+    }
+  },
+)
 </script>
 
 <template>
@@ -429,7 +446,7 @@ function submitOptimize(): void {
          这一行不该和底栏那些「对文档做的事」抢注意力。 -->
     <div
       v-if="runSummary"
-      class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-subtle"
+      class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-subtle"
     >
       <span>本次生成耗时 {{ formatDuration(runSummary.durationMs) }}</span>
       <!-- 走的是哪条配置 + 哪个模型：同一家配了多条时，这一行是唯一能区分的地方 -->
@@ -502,14 +519,10 @@ function submitOptimize(): void {
          不再塞进底栏。面板自身默认只铺开前 3 条。 -->
     <PendingItemsPanel v-if="pendingItems && pendingItems.length" :items="pendingItems">
       <template v-if="showReturnToChat" #actions>
-        <div class="flex h-[38px] flex-col divide-y divide-line overflow-hidden rounded-control border border-line-strong bg-surface">
-          <button
-            type="button"
-            class="flex flex-1 items-center justify-center gap-1.5 px-3 text-xs font-medium leading-none text-body transition hover:bg-surface-2 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-            @click="emit('returnToChat')"
-          >
+        <div class="flex flex-wrap items-center gap-2">
+          <AppButton variant="secondary" size="sm" @click="emit('returnToChat')">
             <svg
-              class="h-3 w-3"
+              class="h-3.5 w-3.5"
               viewBox="0 0 20 20"
               fill="none"
               stroke="currentColor"
@@ -524,15 +537,15 @@ function submitOptimize(): void {
               <path d="M7.4 9.4h.01M10 9.4h.01M12.6 9.4h.01" />
             </svg>
             前往澄清问题
-          </button>
-          <button
-            type="button"
-            class="flex flex-1 items-center justify-center gap-1.5 px-3 text-xs font-medium leading-none text-body transition hover:bg-surface-2 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          </AppButton>
+          <AppButton
+            variant="secondary"
+            size="sm"
             title="按最保守的默认值逐条拍板并改写本文档"
             @click="askAutoClarify"
           >
             <svg
-              class="h-3 w-3"
+              class="h-3.5 w-3.5"
               viewBox="0 0 20 20"
               fill="none"
               stroke="currentColor"
@@ -547,7 +560,7 @@ function submitOptimize(): void {
               <path d="M15.4 13.6l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5.5-1.4Z" />
             </svg>
             AI 自行澄清
-          </button>
+          </AppButton>
         </div>
       </template>
     </PendingItemsPanel>
@@ -568,6 +581,8 @@ function submitOptimize(): void {
       ref="doc"
       :title="title"
       :content="content"
+      :generating="updateBusy ?? false"
+      :streaming-content="streamingContent ?? ''"
       :locked="fixInFlight ?? false"
       @draft-change="emit('draftChange', $event)"
     />
@@ -583,9 +598,12 @@ function submitOptimize(): void {
         <div v-if="optimizing" class="flex flex-wrap items-center gap-2">
           <input
             id="document-optimize-instruction"
+            ref="optimizeInputRef"
             v-model="instruction"
             type="text"
-            class="min-w-0 flex-1 rounded-control border border-line-strong bg-field px-3 py-1.5 text-xs text-fg outline-none transition-colors placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
+            :disabled="updateBusy"
+            aria-label="AI 优化指令"
+            class="min-w-0 flex-1 rounded-control border border-line-strong bg-field px-3 py-1.5 text-xs text-fg outline-none transition-colors duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line disabled:cursor-not-allowed disabled:opacity-60"
             placeholder="告诉 AI 要怎么改，例如：语气更正式 / 压缩到 500 字以内 / 把未确认的技术选型改为待确认"
             @keydown.enter.prevent="submitOptimize"
             @keydown.esc.prevent="cancelOptimize"
@@ -593,12 +611,15 @@ function submitOptimize(): void {
           <AppButton
             variant="primary"
             size="sm"
-            :disabled="!instruction.trim()"
+            :loading="updateBusy"
+            :disabled="!instruction.trim() || updateBusy"
             @click="submitOptimize"
           >
-            开始优化
+            {{ updateBusy ? '优化中…' : '开始优化' }}
           </AppButton>
-          <AppButton variant="ghost" size="sm" @click="cancelOptimize">取消</AppButton>
+          <AppButton variant="ghost" size="sm" :disabled="updateBusy" @click="cancelOptimize">
+            取消
+          </AppButton>
         </div>
 
         <div v-else class="flex flex-wrap items-center justify-between gap-2">
@@ -642,7 +663,7 @@ function submitOptimize(): void {
             >
               <button
                 type="button"
-                class="rounded-md px-2.5 py-1 text-xs font-medium transition"
+                class="rounded-md px-2.5 py-1 text-xs font-medium transition-[background-color,color,transform] duration-150 ease-[var(--ease-smooth)] active:scale-[0.97]"
                 :class="
                   viewMode === 'preview' ? 'bg-surface text-fg shadow-sm' : 'text-subtle hover:text-muted'
                 "
@@ -652,7 +673,7 @@ function submitOptimize(): void {
               </button>
               <button
                 type="button"
-                class="rounded-md px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+                class="rounded-md px-2.5 py-1 text-xs font-medium transition-[background-color,color,transform] duration-150 ease-[var(--ease-smooth)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
                   viewMode === 'edit' ? 'bg-surface text-fg shadow-sm' : 'text-subtle hover:text-muted'
                 "

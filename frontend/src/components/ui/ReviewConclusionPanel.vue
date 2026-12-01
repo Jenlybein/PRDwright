@@ -132,7 +132,7 @@ const STATE_LABELS: Record<ReviewState, string> = {
 const STATE_CLASSES: Record<ReviewState, string> = {
   pass: 'bg-success-surface text-success-fg',
   revise: 'bg-warning-surface text-warning-fg',
-  failed: 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
+  failed: 'bg-danger-surface text-danger-fg',
   unreviewed: 'bg-surface-2 text-muted',
 }
 
@@ -461,7 +461,7 @@ const fixHint = computed(() => {
       class="max-h-[min(60vh,32rem)] overflow-y-auto overscroll-contain px-4 pb-4"
     >
       <!-- 没审成：把「为什么没有结论」说清楚，别让空白被读成「没问题」 -->
-      <p v-if="state === 'failed'" class="text-xs leading-relaxed text-red-700 dark:text-red-300">
+      <p v-if="state === 'failed'" class="text-xs leading-relaxed text-danger-fg">
         这次审核没有跑成，<strong class="font-semibold">没有结论</strong>不等于通过。可以点「重新审核」再试一次。
       </p>
       <p v-else-if="state === 'unreviewed'" class="text-xs leading-relaxed text-subtle">

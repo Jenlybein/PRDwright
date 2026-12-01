@@ -30,10 +30,24 @@ describe('可读性守卫', () => {
     expect(offenders).toEqual([])
   })
 
-  it('必填类提示不再用裸 text-red-500 / text-rose-500（改走 text-danger-fg）', () => {
+  it('危险/报错色统一走语义令牌，不再出现裸 red/rose-(50|100|500|600|700)', () => {
     const offenders: string[] = []
     for (const [path, source] of Object.entries(componentSources)) {
-      if (/text-(red|rose)-500\b/.test(source)) offenders.push(path)
+      if (/\b(?:bg|text|border|ring)-(?:red|rose)-(?:50|100|500|600|700)\b/.test(source)) {
+        offenders.push(path)
+      }
+    }
+    expect(offenders).toEqual([])
+  })
+
+  it('组件模板里不再使用裸 transition（必须显式声明过渡属性与曲线）', () => {
+    const offenders: string[] = []
+    for (const [path, source] of Object.entries(componentSources)) {
+      // 只检查模板区域，避免匹配中文注释里的英文单词
+      const tpl = source.match(/<template>[\s\S]*<\/template>/)?.[0] ?? ''
+      if (/\bclass="[^"]*\btransition(?:\s|")/.test(tpl)) {
+        offenders.push(path)
+      }
     }
     expect(offenders).toEqual([])
   })

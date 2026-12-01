@@ -30,6 +30,7 @@ import { pickInFlightDocJob, useRunsStore } from '@/stores/runs'
 import { useSolutionsStore } from '@/stores/solutions'
 import { useWorkflowStore } from '@/stores/workflow'
 import { ACTIVE_JOB_STATE_QUERY } from '@/utils/jobState'
+import { smoothScrollBehavior } from '@/utils/motion'
 import {
   announcesDeliveryReady,
   chatStageForDocument,
@@ -1014,7 +1015,7 @@ function handleRestart(): void {
 
   // 表单不必在这里手动重建：`workflow.reset()` 会自增 `restoreTick`，
   // 上面那个 watch 会据此把 `formKey` 顶掉，保证编辑器回到空状态。
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  window.scrollTo({ top: 0, behavior: smoothScrollBehavior() })
 }
 
 /**
@@ -1079,33 +1080,40 @@ function handleClarificationAnswer(payload: AnswerPayload): void {
         抖一次）。现在这里出现什么，正文都不会挪动。
       -->
       <div class="fixed right-4 top-4 z-50 flex w-72 flex-col items-end gap-2">
-        <!-- 刷新降级说明：比普通提示「重」，所以常驻到用户自己关掉 -->
-        <div
-          v-if="downgradeNotice"
-          class="flex w-full items-start gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-subtle shadow-card dark:shadow-none"
-          role="status"
-        >
-          <span class="flex-1 leading-relaxed">{{ downgradeNotice }}</span>
-          <button
-            type="button"
-            class="-mr-1 shrink-0 rounded-md p-1 text-subtle transition hover:bg-surface-2 hover:text-fg"
-            aria-label="关闭降级说明"
-            @click="store.clearDowngrade()"
-          >
-            <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path
-                d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
-              />
-            </svg>
-          </button>
-        </div>
-
-        <!-- 保存 / 操作提示：失败红、动作确认绿，2.5s 自动淡出（`flashSavedTip`） -->
+        <!-- 刷新降级说明：比普通提示「重」，常驻到用户手动关闭；从顶边滑入并原路退回 -->
         <Transition
           enter-active-class="transition-[opacity,transform] duration-200 ease-[var(--ease-smooth)]"
-          enter-from-class="opacity-0 translate-y-1"
+          enter-from-class="opacity-0 -translate-y-2"
           leave-active-class="transition-[opacity,transform] duration-150 ease-[var(--ease-smooth)]"
-          leave-to-class="opacity-0 translate-y-1"
+          leave-to-class="opacity-0 -translate-y-2"
+        >
+          <div
+            v-if="downgradeNotice"
+            class="flex w-full items-start gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-subtle shadow-card dark:shadow-none"
+            role="status"
+          >
+            <span class="flex-1 leading-relaxed">{{ downgradeNotice }}</span>
+            <button
+              type="button"
+              class="-mr-1 shrink-0 rounded-md p-1 text-subtle transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-surface-2 hover:text-fg active:scale-[0.97]"
+              aria-label="关闭降级说明"
+              @click="store.clearDowngrade()"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"
+                />
+              </svg>
+            </button>
+          </div>
+        </Transition>
+
+        <!-- 保存 / 操作提示：失败红、动作确认绿，2.5s 自动淡出（`flashSavedTip`）；顶角浮层从顶边滑入 -->
+        <Transition
+          enter-active-class="transition-[opacity,transform] duration-200 ease-[var(--ease-smooth)]"
+          enter-from-class="opacity-0 -translate-y-2"
+          leave-active-class="transition-[opacity,transform] duration-150 ease-[var(--ease-smooth)]"
+          leave-to-class="opacity-0 -translate-y-2"
         >
           <AppBadge v-if="savedTip" :variant="savedTipVariant" class="shadow-card" role="status" aria-live="polite">
             <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -1260,6 +1268,7 @@ function handleClarificationAnswer(payload: AnswerPayload): void {
         v-else-if="isReviewing"
         :title="activeDocTitle"
         :content="activeDocContent"
+        :streaming-content="docStreamingContent"
         :error="docError"
         :view-state="viewState"
         :has-prd="hasPrd"

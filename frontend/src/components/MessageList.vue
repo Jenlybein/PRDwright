@@ -259,14 +259,16 @@ defineExpose({ scrollToBottom })
             >
               <span class="flex items-end gap-1" aria-hidden="true">
                 <span
-                  class="h-2 w-2 animate-[thinking-dot_1.4s_ease-in-out_infinite] rounded-full bg-subtle"
+                  class="thinking-dot h-2 w-2 animate-[thinking-dot_1.4s_ease-in-out_infinite] rounded-full bg-subtle"
                   style="animation-delay: -0.32s"
                 ></span>
                 <span
-                  class="h-2 w-2 animate-[thinking-dot_1.4s_ease-in-out_infinite] rounded-full bg-subtle"
+                  class="thinking-dot h-2 w-2 animate-[thinking-dot_1.4s_ease-in-out_infinite] rounded-full bg-subtle"
                   style="animation-delay: -0.16s"
                 ></span>
-                <span class="h-2 w-2 animate-[thinking-dot_1.4s_ease-in-out_infinite] rounded-full bg-subtle"></span>
+                <span
+                  class="thinking-dot h-2 w-2 animate-[thinking-dot_1.4s_ease-in-out_infinite] rounded-full bg-subtle"
+                ></span>
               </span>
               <span class="text-sm text-subtle">{{ thinkingPhrase }}</span>
             </div>

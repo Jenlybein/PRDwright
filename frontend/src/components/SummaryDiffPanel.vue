@@ -98,8 +98,8 @@ function metaOf(type: SummaryChangeType): (typeof CHANGE_META)[SummaryChangeType
     <!-- 头部 -->
     <div class="border-b border-line px-4 py-3  sm:px-6">
       <div class="flex items-start gap-3">
-        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-50 dark:bg-primary-950/40">
-          <svg class="h-5 w-5 text-primary-600" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft">
+          <svg class="h-5 w-5 text-accent" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
             <path
               fill-rule="evenodd"
               d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.433a.75.75 0 0 0 0-1.5H3.989a.75.75 0 0 0-.75.75v4.242a.75.75 0 0 0 1.5 0v-2.43l.31.31a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm1.23-3.723a.75.75 0 0 0 .219-.53V2.929a.75.75 0 0 0-1.5 0v2.43l-.31-.31A7 7 0 0 0 3.239 8.187a.75.75 0 0 0 1.448.389A5.5 5.5 0 0 1 13.89 6.11l.311.31h-2.432a.75.75 0 0 0 0 1.5h4.243a.75.75 0 0 0 .53-.219Z"
@@ -126,13 +126,13 @@ function metaOf(type: SummaryChangeType): (typeof CHANGE_META)[SummaryChangeType
         </span>
         <span
           v-if="counts.modified"
-          class="rounded-full bg-primary-50 px-2 py-0.5 font-medium text-primary-700 ring-1 ring-primary-200"
+          class="rounded-full bg-accent-soft px-2 py-0.5 font-medium text-accent ring-1 ring-accent-soft-line"
         >
           修改 {{ counts.modified }}
         </span>
         <span
           v-if="counts.removed"
-          class="rounded-full bg-rose-50 px-2 py-0.5 font-medium text-rose-700 ring-1 ring-rose-200"
+          class="rounded-full bg-danger-surface px-2 py-0.5 font-medium text-danger-fg ring-1 ring-danger-line"
         >
           删除 {{ counts.removed }}
         </span>
