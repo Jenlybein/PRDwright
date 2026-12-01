@@ -477,18 +477,9 @@
     outline-offset: 1px;
     box-shadow: none;
   }
+  /* 原生下拉选择框保持浏览器自带单箭头，避免 Chromium / WebView 下与自定义 SVG 叠出双箭头 */
   select.brut-field {
-    -webkit-appearance: none;
-    -moz-appearance: none;
-    appearance: none;
-    padding-right: 1.85rem;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2344403c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    background-position: right 0.55rem center;
-    background-size: 0.75rem 0.75rem;
-    background-repeat: no-repeat;
-  }
-  .dark select.brut-field {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23d5cec3' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    padding-right: 0.55rem;
   }
   input[type="checkbox"].brut-check {
     width: 1rem;

@@ -380,6 +380,24 @@ export const useSolutionsStore = defineStore('solutions', () => {
     },
   )
 
+  /**
+   * 侧边栏阶段即时同步：推进阶段（如文档刚生成完毕进入审阅页）后不等 1.5s 防抖保存回包，
+   * 先在内存更新当前方案在列表中的 `stage`，随后 `saveNow()` 仍以服务端返回为准落盘对齐。
+   * 切方案加载期间（`loading` 为真）与新建态（`currentId === null`）跳过，避免串写。
+   */
+  watch(
+    () => workflow.progressStage,
+    (stage) => {
+      const id = currentId.value
+      if (id === null || loading.value) return
+      const index = items.value.findIndex((item) => item.id === id)
+      if (index < 0) return
+      const existing = items.value[index]
+      if (!existing || existing.stage === stage) return
+      items.value.splice(index, 1, { ...existing, stage })
+    },
+  )
+
   function modeLabel(mode: string): string {
     const display = entryModeForDisplay(mode === '' ? null : (mode as EntryMode))
     return entrySpecForDisplay(display).copy.modeLabel

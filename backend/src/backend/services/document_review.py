@@ -381,6 +381,7 @@ def rewrite_whole_document_messages(
         instruction=review.instruction or "按问题清单逐条修正",
         writing_rules=rules_in_tail,
         document=document,
+        pending_spec=render_spec(),
     )
     return _assemble_messages(
         system_prompt=_REWRITE_SYSTEM_PROMPT,

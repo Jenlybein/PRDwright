@@ -387,4 +387,38 @@ describe('概览页', () => {
     expect(tokenLegend).toContain('总 Token')
     expect(tokenLegend).not.toContain('已取消')
   })
+
+  it('趋势图柱体悬停后点击固定明细，移开鼠标仍保留，再次点击取消固定', async () => {
+    const { wrapper } = await render([
+      day({ day: '2026-10-01', task_count: 5, succeeded_count: 5, failed_count: 0 }),
+      day({ day: '2026-10-02', task_count: 9, succeeded_count: 8, failed_count: 1 }),
+    ])
+    const bars = wrapper.findAll('button[aria-label]')
+    const bar1 = bars.find((b) => b.attributes('aria-label')?.startsWith('2026-10-01'))!
+    const bar2 = bars.find((b) => b.attributes('aria-label')?.startsWith('2026-10-02'))!
+    const readout = () => wrapper.find('[data-testid="trend-readout"]').text()
+
+    // 1. 悬停预览（未固定，aria-pressed 仍为 false）
+    await bar1.trigger('mouseenter')
+    expect(readout()).toContain('2026-10-01')
+    expect(bar1.attributes('aria-pressed')).toBe('false')
+
+    // 2. 在悬停状态下点击 → 固定而非清空
+    await bar1.trigger('click')
+    expect(bar1.attributes('aria-pressed')).toBe('true')
+    await bar1.trigger('mouseleave')
+    expect(readout()).toContain('2026-10-01')
+
+    // 3. 悬停另一柱临时预览，移开后回到固定的 bar1
+    await bar2.trigger('mouseenter')
+    expect(readout()).toContain('2026-10-02')
+    await bar2.trigger('mouseleave')
+    expect(readout()).toContain('2026-10-01')
+
+    // 4. 再次点击 bar1 取消固定，移开鼠标恢复提示文案
+    await bar1.trigger('click')
+    expect(bar1.attributes('aria-pressed')).toBe('false')
+    await bar1.trigger('mouseleave')
+    expect(readout()).toContain('悬停、聚焦或点击任意柱体查看当日明细')
+  })
 })

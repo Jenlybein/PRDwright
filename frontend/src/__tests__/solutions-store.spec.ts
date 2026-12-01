@@ -1078,4 +1078,19 @@ describe('内容变更判定（content_changed）', () => {
 
     expect(sentPayload()?.content_changed).toBe(false)
   })
+
+  it('推进 workflow.progressStage 时侧边栏列表项 stage 即时同步，不等待 1.5s 防抖回包', async () => {
+    await persistOnce()
+    fake.solutions.update.mockClear()
+
+    // 模拟 PRD 生成完成写入工作副本：progressStage 立即跃迁到 review-prd，无需等 1.5s 防抖
+    documents.contents.prd = '# 已生成 PRD'
+    workflow.viewState = 'review-prd'
+    await Promise.resolve()
+
+    expect(solutions.items.find((item) => item.id === solutions.currentId)?.stage).toBe(
+      'review-prd',
+    )
+    expect(fake.solutions.update).not.toHaveBeenCalled()
+  })
 })

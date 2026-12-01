@@ -104,32 +104,19 @@ function handlePaste(event: ClipboardEvent): void {
       @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
     ></textarea>
 
-    <!-- 下拉选择（自定义箭头） -->
-    <div v-else-if="field.type === 'select'" class="relative">
-      <select
-        :id="`field-${field.key}`"
-        :value="(modelValue as string)"
-        :class="controlClass(hasError) + ' appearance-none pr-10'"
-        @change="emit('update:modelValue', ($event.target as HTMLSelectElement).value)"
-      >
-        <option value="">{{ field.placeholder }}</option>
-        <option v-for="option in field.options ?? []" :key="option" :value="option">
-          {{ option }}
-        </option>
-      </select>
-      <svg
-        class="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
-        viewBox="0 0 20 20"
-        fill="currentColor"
-        aria-hidden="true"
-      >
-        <path
-          fill-rule="evenodd"
-          d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.17l3.71-3.94a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z"
-          clip-rule="evenodd"
-        />
-      </svg>
-    </div>
+    <!-- 下拉选择（使用浏览器原生单箭头，避免在 Chromium / WebView 下与自定义 SVG 叠出双箭头） -->
+    <select
+      v-else-if="field.type === 'select'"
+      :id="`field-${field.key}`"
+      :value="(modelValue as string)"
+      :class="controlClass(hasError)"
+      @change="emit('update:modelValue', ($event.target as HTMLSelectElement).value)"
+    >
+      <option value="">{{ field.placeholder }}</option>
+      <option v-for="option in field.options ?? []" :key="option" :value="option">
+        {{ option }}
+      </option>
+    </select>
 
     <!--
       字符串列表编辑器（目标用户 / 未来规划 / 关键交互 / 范围）。
