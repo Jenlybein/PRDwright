@@ -191,6 +191,11 @@ def _incoming_request_id(scope: dict) -> str:
     return ""
 
 
+# 机器探针每 10 秒高频触发，正常 200 时不写访问日志（避免淹没 `app_logs`）；
+# 非 200（如 /readyz 返回 503 降级或摘流）仍照常记账，便于排障。
+_SILENT_OK_PROBE_PATHS = frozenset({"/healthz", "/readyz"})
+
+
 def _log_request(scope: dict, request_id: str, status_code: int, started_at: float) -> None:
     """记一条访问日志：请求号、状态码、耗时。
 
@@ -202,13 +207,16 @@ def _log_request(scope: dict, request_id: str, status_code: int, started_at: flo
     记在最外层中间件里，所以**被认证拦掉的 401 也有这一条**。排查「用户说打不开」
     时，第一个要确认的问题正是「这个请求到底有没有到过后端」。
     """
+    path = scope["path"]
+    if status_code < 400 and path in _SILENT_OK_PROBE_PATHS:
+        return
     _access_logger.info(
         "请求完成",
         extra={
             "event": "request.completed",
             "request_id": request_id,
             "method": scope["method"],
-            "path": scope["path"],
+            "path": path,
             "status": status_code,
             "duration_ms": round((time.perf_counter() - started_at) * 1000, 1),
         },
