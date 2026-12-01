@@ -7,6 +7,7 @@
  */
 import { ref } from 'vue'
 
+import AdminModal from '@/components/AdminModal.vue'
 import {
   fetchConfig,
   messageOf,
@@ -32,9 +33,13 @@ const emit = defineEmits<{
 
 const drafts = ref<Record<string, Record<string, unknown>>>({})
 const savingGroup = ref('')
+const restoring = ref(false)
+/** 取消危险项确认时自增，强迫原生 checkbox/input DOM 回弹到真实草稿值 */
+const resetTick = ref(0)
 const pendingChange = ref<{ key: string; label: string; value: unknown; group: string } | null>(
   null,
 )
+const pendingRestore = ref<ConfigGroup | null>(null)
 
 function draftOf(group: ConfigGroup, item: ConfigItem): unknown {
   const bag = drafts.value[group.key]
@@ -64,6 +69,7 @@ function confirmPendingChange() {
 
 function cancelPendingChange() {
   pendingChange.value = null
+  resetTick.value += 1
 }
 
 function discardGroup(group: ConfigGroup) {
@@ -142,13 +148,18 @@ async function saveGroup(group: ConfigGroup) {
   emit('ok', `${group.label}已生效（下一次生成起使用新值）`)
 }
 
-async function restoreGroup(group: ConfigGroup) {
+async function confirmRestoreGroup() {
+  const group = pendingRestore.value
+  if (!group || restoring.value) return
+  restoring.value = true
   const keys = group.items.map((i) => i.key)
   const result = await toResult(async () => {
     const next = await resetConfig(keys)
     emit('update:config', next)
     drafts.value[group.key] = {}
   })
+  restoring.value = false
+  pendingRestore.value = null
   if (result.ok) emit('ok', `${group.label}已恢复默认`)
   else emit('fail', result.message)
 }
@@ -176,7 +187,7 @@ async function restoreGroup(group: ConfigGroup) {
         >
           撤销改动
         </button>
-        <button type="button" class="brut-btn brut-btn-xs" @click="restoreGroup(group)">
+        <button type="button" class="brut-btn brut-btn-xs" @click="pendingRestore = group">
           恢复默认
         </button>
         <button
@@ -193,7 +204,7 @@ async function restoreGroup(group: ConfigGroup) {
     <div>
       <div
         v-for="item in group.items"
-        :key="item.key"
+        :key="`${item.key}-${resetTick}`"
         class="grid grid-cols-1 gap-2 border-b border-line px-4 py-3 last:border-b-0 sm:grid-cols-[minmax(0,0.85fr)_minmax(0,1.3fr)]"
       >
         <div class="min-w-0">
@@ -263,17 +274,47 @@ async function restoreGroup(group: ConfigGroup) {
     </div>
   </section>
 
-  <!-- 危险项确认 -->
-  <section v-if="pendingChange" class="brut-note brut-note-warn">
-    <p class="text-sm font-bold">
+  <!-- 危险项确认弹窗 -->
+  <AdminModal
+    :open="Boolean(pendingChange)"
+    :title="`确认修改「${pendingChange?.label ?? ''}」`"
+    size="sm"
+    tone="danger"
+    @close="cancelPendingChange"
+  >
+    <p v-if="pendingChange" class="text-sm font-bold text-ink">
       确定把「{{ pendingChange.label }}」改成 <b>{{ String(pendingChange.value) }}</b>？
     </p>
-    <p class="mt-1 text-xs">保存后下一次生成生效。</p>
-    <div class="mt-3 flex items-center gap-2">
-      <button type="button" class="brut-btn brut-btn-primary" @click="confirmPendingChange">
+    <p class="mt-2 text-xs text-subtle">确认后会写入草稿，点击本组「保存」后下一次生成生效。</p>
+    <template #footer>
+      <button type="button" class="brut-btn brut-btn-danger" @click="confirmPendingChange">
         确认修改
       </button>
       <button type="button" class="brut-btn" @click="cancelPendingChange">取消</button>
-    </div>
-  </section>
+    </template>
+  </AdminModal>
+
+  <!-- 恢复默认二次确认弹窗 -->
+  <AdminModal
+    :open="Boolean(pendingRestore)"
+    :title="`恢复「${pendingRestore?.label ?? ''}」为默认值`"
+    size="sm"
+    tone="danger"
+    @close="pendingRestore = null"
+  >
+    <p v-if="pendingRestore" class="text-sm text-body">
+      将清除「<strong class="text-ink">{{ pendingRestore.label }}</strong>」下全部后台覆盖值，回退到默认配置，下一次生成生效。
+    </p>
+    <template #footer>
+      <button
+        type="button"
+        class="brut-btn brut-btn-danger"
+        :disabled="restoring"
+        @click="confirmRestoreGroup"
+      >
+        {{ restoring ? '恢复中…' : '确认恢复默认' }}
+      </button>
+      <button type="button" class="brut-btn" @click="pendingRestore = null">取消</button>
+    </template>
+  </AdminModal>
 </template>

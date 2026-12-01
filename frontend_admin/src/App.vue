@@ -13,7 +13,7 @@
  * 账号块放在侧栏底部而不是顶栏：顶栏留给「我在哪一页」，
  * 侧栏留给「我是谁、怎么退出」，两件事不抢同一个位置。
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
 import ThemeSwitch from '@/components/ThemeSwitch.vue'
@@ -85,6 +85,20 @@ const heading = computed(() => {
   return branch.value && branch.value !== item ? `${branch.value.label} · ${item.label}` : item.label
 })
 
+const mobileNavEl = ref<HTMLElement | null>(null)
+
+watch(
+  () => route.fullPath,
+  async () => {
+    await nextTick()
+    const activeLink = mobileNavEl.value?.querySelector<HTMLElement>('.brut-btn-ink')
+    if (activeLink && typeof activeLink.scrollIntoView === 'function') {
+      activeLink.scrollIntoView({ inline: 'center', block: 'nearest' })
+    }
+  },
+  { immediate: true },
+)
+
 async function onLogout() {
   await session.logout()
   await router.replace({ name: 'login' })
@@ -98,14 +112,14 @@ async function onLogout() {
       v-if="isConsole"
       class="mx-auto flex min-h-screen w-full max-w-[1720px] flex-col lg:flex-row"
     >
-      <!-- 侧栏：天蓝底 + 硬边，是这套视觉里唯一的大面积色块 -->
+      <!-- 侧栏：暖纸底 + 1px 细边；导航区独立滚动，720p 矮屏不裁切底部退出按钮 -->
       <aside
-        class="hidden shrink-0 flex-col gap-5 border-brut bg-side px-4 py-4 lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-[264px] lg:border-b-0 lg:border-r-[3px]"
+        class="hidden shrink-0 flex-col gap-4 border-line bg-side px-4 py-4 lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-[264px] lg:border-b-0 lg:border-r"
       >
         <!-- 品牌牌：白底黑边，把「这是后台」在一眼之内说清 -->
         <div class="brut-card flex items-center gap-2.5 px-3 py-2.5">
           <span
-            class="flex h-8 w-8 items-center justify-center border-2 border-brut bg-sky text-sm font-black text-on-sky"
+            class="flex h-8 w-8 items-center justify-center border border-brut bg-sky text-sm font-black text-on-sky"
           >
             P
           </span>
@@ -118,7 +132,7 @@ async function onLogout() {
 
         <!-- 导航。样式（含子菜单的缩进与竖线）都在 index.css 的 .brut-nav-* 里，
              层次只靠缩进 + 竖线表达，不靠颜色深浅——暗色下深浅差不可靠。 -->
-        <nav class="brut-nav" aria-label="后台导航">
+        <nav class="brut-nav min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label="后台导航">
           <template v-for="group in NAV" :key="group.key">
             <p class="mt-2 mb-1 px-1 text-xs font-semibold text-muted">{{ group.label }}</p>
 
@@ -180,7 +194,7 @@ async function onLogout() {
       <div class="flex min-w-0 flex-1 flex-col">
         <!-- 顶栏：只回答「我在哪」与「现在几点」，操作永远留给页面自己 -->
         <header
-          class="sticky top-0 z-20 border-brut border-b-[3px] bg-card px-4 py-2 sm:px-6"
+          class="sticky top-0 z-20 border-b border-line bg-card px-4 py-2 sm:px-6"
         >
           <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div class="flex min-w-0 items-center gap-2">
@@ -209,8 +223,9 @@ async function onLogout() {
             </div>
           </div>
 
-          <!-- 移动端：导航横排，省掉一整个侧栏 -->
+          <!-- 移动端：导航横排，路由切换自动滚动居中当前项 -->
           <nav
+            ref="mobileNavEl"
             class="-mx-1 mt-2 flex gap-1.5 overflow-x-auto pb-0.5 lg:hidden"
             aria-label="后台导航（窄屏）"
           >

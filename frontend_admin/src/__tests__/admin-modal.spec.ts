@@ -11,14 +11,16 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 
 import AdminModal from '@/components/AdminModal.vue'
 
-function mountModal(open = true) {
+enableAutoUnmount(afterEach)
+
+function mountModal(open = true, extraSlots: Record<string, string> = {}) {
   return mount(AdminModal, {
     props: { open, title: '删除账号' },
-    slots: { default: '<p class="probe">正文</p>' },
+    slots: { default: '<p class="probe">正文</p>', ...extraSlots },
   })
 }
 
@@ -27,7 +29,7 @@ afterEach(() => {
 })
 
 describe('AdminModal', () => {
-  it('打开时渲染 dialog 与标题，关闭时不渲染', async () => {
+  it('打开时渲染 dialog、aria-labelledby 关联 h2，关闭时不渲染', async () => {
     const wrapper = mountModal(false)
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 
@@ -35,6 +37,9 @@ describe('AdminModal', () => {
     const dialog = wrapper.find('[role="dialog"]')
     expect(dialog.exists()).toBe(true)
     expect(dialog.attributes('aria-modal')).toBe('true')
+    const headingId = wrapper.find('h2').attributes('id')
+    expect(headingId).toBeTruthy()
+    expect(dialog.attributes('aria-labelledby')).toBe(headingId)
     expect(wrapper.text()).toContain('删除账号')
   })
 
@@ -68,5 +73,58 @@ describe('AdminModal', () => {
 
     wrapper.unmount()
     expect(document.body.style.overflow).toBe('')
+  })
+
+  it('双弹窗重叠开关时采用引用计数，全部关闭后才解锁滚动', async () => {
+    const a = mountModal(true)
+    const b = mountModal(true)
+    expect(document.body.style.overflow).toBe('hidden')
+
+    await b.setProps({ open: false })
+    expect(document.body.style.overflow).toBe('hidden')
+
+    await a.setProps({ open: false })
+    expect(document.body.style.overflow).toBe('')
+  })
+
+  it('支持 Tab/Shift+Tab 焦点陷阱，且关闭后将焦点归还触发元素', async () => {
+    const trigger = document.createElement('button')
+    trigger.textContent = '打开'
+    document.body.appendChild(trigger)
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+
+    const wrapper = mount(AdminModal, {
+      attachTo: document.body,
+      props: { open: false, title: '编辑' },
+      slots: {
+        default: '<input id="modal-input" type="text" />',
+        footer: '<button id="modal-save" type="button">保存</button>',
+      },
+    })
+
+    await wrapper.setProps({ open: true })
+    await wrapper.vm.$nextTick()
+
+    const saveBtn = wrapper.find('#modal-save').element as HTMLElement
+    const closeBtn = wrapper.find('header button').element as HTMLElement
+
+    // 面板内处于最后一个可聚焦元素时按 Tab，应回绕到第一个（关闭按钮）
+    saveBtn.focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
+    expect(document.activeElement).toBe(closeBtn)
+
+    // 处于第一个可聚焦元素时按 Shift+Tab，应回绕到最后一个（保存按钮）
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true }),
+    )
+    expect(document.activeElement).toBe(saveBtn)
+
+    // 关闭弹窗后焦点归还触发按钮
+    await wrapper.setProps({ open: false })
+    await wrapper.vm.$nextTick()
+    expect(document.activeElement).toBe(trigger)
+
+    trigger.remove()
   })
 })

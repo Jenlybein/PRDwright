@@ -38,6 +38,7 @@ import {
   deleteProvider,
   fetchConfig,
   fetchProviders,
+  resetConfig,
   testProvider,
   updateConfig,
   updateProvider,
@@ -50,6 +51,7 @@ import ConfigView from '@/views/ConfigView.vue'
 
 const configMock = vi.mocked(fetchConfig)
 const updateMock = vi.mocked(updateConfig)
+const resetMock = vi.mocked(resetConfig)
 const providersMock = vi.mocked(fetchProviders)
 const activateMock = vi.mocked(activateProvider)
 const deleteMock = vi.mocked(deleteProvider)
@@ -250,6 +252,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   configMock.mockReset()
   updateMock.mockReset()
+  resetMock.mockReset()
   providersMock.mockReset()
   activateMock.mockReset()
   deleteMock.mockReset()
@@ -257,6 +260,27 @@ beforeEach(() => {
   createMock.mockReset()
   updateProvMock.mockReset()
 })
+
+/** 打开指定供应商行的「操作 ▾」清单并点中目标项 */
+async function triggerProviderMenuAction(
+  wrapper: Awaited<ReturnType<typeof renderProviders>>,
+  providerName: string,
+  actionLabel: string,
+) {
+  const row = wrapper.findAll('li').find((li) => li.text().includes(providerName))
+  expect(row, `找不到供应商行「${providerName}」`).toBeTruthy()
+  const menuBtn = row!.findAll('button').find((b) => b.text().startsWith('操作'))
+  expect(menuBtn, '找不到「操作」按钮').toBeTruthy()
+  await menuBtn!.trigger('click')
+  await wrapper.vm.$nextTick()
+
+  const action = wrapper
+    .findAll('.action-list-item')
+    .find((b) => b.text().includes(actionLabel))
+  expect(action, `操作清单里找不到「${actionLabel}」`).toBeTruthy()
+  await action!.trigger('click')
+  await wrapper.vm.$nextTick()
+}
 
 describe('配置页', () => {
   it('渲染分区标题、配置指纹与配置项', async () => {
@@ -356,23 +380,46 @@ describe('配置页', () => {
     })
   })
 
-  it('危险项点击后先弹确认，未确认不发请求', async () => {
+  it('危险项点击后先弹弹窗确认，取消时同步复位 checkbox', async () => {
     const wrapper = await render()
 
     const checkbox = wrapper.find('input[type="checkbox"]')
     await checkbox.setValue(false)
     await wrapper.vm.$nextTick()
 
-    // 弹了确认面板，且没有提交
-    expect(wrapper.text()).toContain('确定把')
-    expect(wrapper.text()).toContain('确认修改')
+    // 弹了确认弹窗（不再塞在页面底部），且没有提交
+    const dialog = wrapper.find('[role="dialog"]')
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.text()).toContain('确定把')
+    expect(dialog.text()).toContain('确认修改')
     expect(updateMock).not.toHaveBeenCalled()
 
-    // 确认之后才形成草稿（仍未提交，要点保存）
+    // 点取消：checkbox 应恢复原勾选状态
+    const cancel = dialog.findAll('button').find((b) => b.text() === '取消')!
+    await cancel.trigger('click')
+    await wrapper.vm.$nextTick()
+    expect((wrapper.find('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
+
+    // 再点一次并确认，才形成草稿
+    await wrapper.find('input[type="checkbox"]').setValue(false)
+    await wrapper.vm.$nextTick()
     const confirm = wrapper.findAll('button').find((b) => b.text() === '确认修改')
     await confirm!.trigger('click')
     await wrapper.vm.$nextTick()
-    expect(wrapper.text()).not.toContain('确定把')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it('恢复默认需要二次确认弹窗，未确认前不发请求', async () => {
+    const wrapper = await render()
+    resetMock.mockResolvedValue(config())
+
+    await wrapper.findAll('button').find((b) => b.text() === '恢复默认')!.trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(resetMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[role="dialog"]').text()).toContain('确认恢复默认')
+
+    await wrapper.findAll('button').find((b) => b.text() === '确认恢复默认')!.trigger('click')
+    await vi.waitFor(() => expect(resetMock).toHaveBeenCalled())
   })
 
   it('后端拒绝时原样显示原因（400 不是泛泛的「操作失败」）', async () => {
@@ -391,7 +438,7 @@ describe('配置页', () => {
     })
   })
 
-  it('激活供应商要二次确认，确认后才发请求', async () => {
+  it('激活供应商要二次确认弹窗，确认后才发请求', async () => {
     const wrapper = await renderProviders(
       config(),
       providerList([
@@ -406,14 +453,10 @@ describe('配置页', () => {
       ]),
     )
 
-    // 文案是「设为使用中」而不是「激活」：列表里看出的是「换哪一条在生效」，
-    // 而不是一个需要先理解「激活」是什么意思的动作。
-    const activateButton = wrapper.findAll('button').find((b) => b.text() === '设为使用中')
-    expect(activateButton).toBeTruthy()
-    await activateButton!.trigger('click')
-    await wrapper.vm.$nextTick()
+    // 行内按钮已收口为「编辑 / 测试连接 / 操作 ▾」，设为使用中在操作清单内
+    await triggerProviderMenuAction(wrapper, 'NVIDIA NIM', '设为使用中')
 
-    expect(wrapper.text()).toContain('切换')
+    expect(wrapper.find('[role="dialog"]').text()).toContain('切换')
     expect(activateMock).not.toHaveBeenCalled()
 
     await wrapper.findAll('button').find((b) => b.text() === '确认切换')!.trigger('click')
@@ -440,8 +483,7 @@ describe('配置页', () => {
     })
     const callsBefore = providersMock.mock.calls.length
 
-    await wrapper.findAll('button').find((b) => b.text() === '设为使用中')!.trigger('click')
-    await wrapper.vm.$nextTick()
+    await triggerProviderMenuAction(wrapper, '无密钥配置', '设为使用中')
     await wrapper.findAll('button').find((b) => b.text() === '确认切换')!.trigger('click')
 
     await vi.waitFor(() => {
@@ -472,16 +514,15 @@ describe('配置页', () => {
     expect(text).not.toContain('max_tokens')
   })
 
-  it('使用中的配置也给出删除按钮，被拒绝时原样显示后端原因', async () => {
-    // ⚠️ 前端**不**自己判断「使用中不能删」：藏起按钮会让人以为这行坏了，
-    // 而且规则一改两边就不一致。按钮照给，让后端用 403 + 原话回答。
+  it('使用中的配置也给出删除入口，被拒绝时原样显示后端原因', async () => {
+    // ⚠️ 前端**不**自己判断「使用中不能删」：藏起入口会让人以为这行坏了，
+    // 而且规则一改两边就不一致。入口照给，让后端用 403 + 原话回答。
     const wrapper = await renderProviders()
     deleteMock.mockRejectedValue(
       new ApiError('这是使用中的配置，请先切换到另一条再删除', 403),
     )
 
-    await wrapper.findAll('button').find((b) => b.text() === '删除')!.trigger('click')
-    await wrapper.vm.$nextTick()
+    await triggerProviderMenuAction(wrapper, '火山方舟', '删除')
     await wrapper.findAll('button').find((b) => b.text() === '确认删除')!.trigger('click')
 
     await vi.waitFor(() => {
@@ -665,7 +706,7 @@ describe('配置页', () => {
     expect(payload).toMatchObject({ base_url: 'http://127.0.0.1:8000/v1' })
   })
 
-  it('没选供应商就提交：直接提示，不发请求', async () => {
+  it('没选供应商就提交：在弹窗内联提示，不发请求', async () => {
     const wrapper = await renderProviders()
     await wrapper.findAll('button').find((b) => b.text() === '+ 新增配置')!.trigger('click')
     await wrapper.vm.$nextTick()
@@ -673,7 +714,7 @@ describe('配置页', () => {
     await wrapper.findAll('button').find((b) => b.text() === '添加配置')!.trigger('click')
 
     await vi.waitFor(() => {
-      expect(wrapper.text()).toContain('请先选供应商')
+      expect(wrapper.find('[role="dialog"] [role="alert"]').text()).toContain('请先选供应商')
     })
     expect(createMock).not.toHaveBeenCalled()
   })

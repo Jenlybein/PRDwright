@@ -77,10 +77,10 @@ async function submit() {
           class="brut-slab-sky relative hidden flex-col justify-end overflow-hidden p-8 lg:flex"
         >
           <div class="relative">
-            <!-- 0.95 行高是这套视觉的下限；再紧就会让字的重心压到下一行 -->
-            <h1 class="text-[4.2rem] leading-[0.95] font-black tracking-tight">
+            <!-- 0.95 行高是这套视觉的下限；用 p 保留表单区「管理员登录」为整页唯一 h1 -->
+            <p class="text-[4.2rem] leading-[0.95] font-black tracking-tight" aria-hidden="true">
               PRD<br />wright
-            </h1>
+            </p>
             <!-- 收边：一条实线加一个实心角标，比再写一句说明更安静 -->
             <div class="mt-7 flex items-center gap-2.5" aria-hidden="true">
               <span class="h-[3px] flex-1 bg-on-sky/25"></span>

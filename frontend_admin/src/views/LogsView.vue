@@ -349,6 +349,7 @@ onMounted(load)
                 <th>消息</th>
                 <th class="w-36">事件</th>
                 <th class="w-32">请求号</th>
+                <th class="w-20">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -356,7 +357,10 @@ onMounted(load)
                 <tr
                   class="cursor-pointer"
                   :class="rowClass(item.level)"
+                  tabindex="0"
                   @click="openedLog = item"
+                  @keydown.enter.self="openedLog = item"
+                  @keydown.space.self.prevent="openedLog = item"
                 >
                   <td class="tnum text-xs">{{ formatLocalTime(item.ts, { withMs: true }) }}</td>
                   <td>
@@ -365,7 +369,7 @@ onMounted(load)
                         class="inline-block h-2 w-2 border border-brut"
                         :class="dotClass(item.level)"
                       ></span>
-                      <span class="font-mono text-[11px] font-bold" :class="levelClass(item.level)">
+                      <span class="font-mono text-xs font-bold" :class="levelClass(item.level)">
                         {{ item.level }}
                       </span>
                     </span>
@@ -384,12 +388,22 @@ onMounted(load)
                     </button>
                     <span v-else class="text-subtle">—</span>
                   </td>
+                  <td>
+                    <button
+                      type="button"
+                      class="brut-btn brut-btn-xs"
+                      :aria-label="`查看日志 #${item.id} 详情`"
+                      @click.stop="openedLog = item"
+                    >
+                      详情
+                    </button>
+                  </td>
                 </tr>
 
               </template>
 
               <tr v-if="!items.length">
-                <td colspan="5" class="px-4 py-12 text-center text-sm text-subtle">
+                <td colspan="6" class="px-4 py-12 text-center text-sm text-subtle">
                   这段时间内没有匹配的日志。试试放宽时间范围或清掉筛选条件。
                 </td>
               </tr>

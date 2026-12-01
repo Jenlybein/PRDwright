@@ -202,14 +202,20 @@ describe('任务监控页', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('该任务不存在'))
   })
 
-  it('批量取消卡死任务', async () => {
+  it('批量取消卡死任务先弹确认，确认后才发请求', async () => {
     const { wrapper } = await render([job({ is_stuck: true, stuck_minutes: 60 })])
     stuckMock.mockResolvedValue({ cancelled: 1 })
 
     const bulk = wrapper.findAll('button').find((b) => b.text().startsWith('取消全部卡死'))
     expect(bulk).toBeTruthy()
     await bulk!.trigger('click')
+    await wrapper.vm.$nextTick()
 
+    // 未点确认前不发请求
+    expect(stuckMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[role="dialog"]').text()).toContain('取消全部卡死任务（1）')
+
+    await button(wrapper, '确认清理').trigger('click')
     await vi.waitFor(() => expect(stuckMock).toHaveBeenCalled())
     expect(wrapper.text()).toContain('已取消 1 个卡死任务')
   })

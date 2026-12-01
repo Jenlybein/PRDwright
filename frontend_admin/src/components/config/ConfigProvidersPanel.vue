@@ -37,6 +37,14 @@ const providers = computed<Provider[]>(() => props.providerList?.providers ?? []
 const presets = computed(() => props.providerList?.presets ?? [])
 
 const creating = ref(false)
+/** 弹窗内联报错（与父页错误横幅隔离，避免被遮罩挡在背后） */
+const createError = ref('')
+const editError = ref('')
+/** 操作清单弹窗当前选中的供应商 */
+const actionsProvider = ref<Provider | null>(null)
+/** 已复制密钥的供应商 id（用于短暂显示「已复制」反馈） */
+const copiedKeyId = ref('')
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
 /** 待确认的供应商操作（激活 / 删除） */
 const pendingProvider = ref<{ action: 'activate' | 'delete'; provider: Provider } | null>(null)
 
@@ -83,6 +91,7 @@ function showToast(text: string) {
 
 onBeforeUnmount(() => {
   if (toastTimer) clearTimeout(toastTimer)
+  if (copiedTimer) clearTimeout(copiedTimer)
 })
 
 function onPickPreset(event: Event) {
@@ -125,22 +134,25 @@ function resetCreateForm() {
 
 function openCreate() {
   resetCreateForm()
+  createError.value = ''
   showCreate.value = true
 }
 
 function closeCreate() {
   showCreate.value = false
+  createError.value = ''
   resetCreateForm()
 }
 
 async function onCreate() {
   if (creating.value) return
+  createError.value = ''
   if (!form.value.presetKey) {
-    emit('fail', '请先选供应商——协议和地址都由它决定')
+    createError.value = '请先选供应商——协议和地址都由它决定'
     return
   }
   if (!form.value.name.trim()) {
-    emit('fail', '请先填配置名——列表里就靠它认出这是哪一条')
+    createError.value = '请先填配置名——列表里就靠它认出这是哪一条'
     return
   }
   creating.value = true
@@ -157,7 +169,7 @@ async function onCreate() {
   creating.value = false
 
   if (!result.ok) {
-    emit('fail', result.message)
+    createError.value = result.message
     return
   }
   const created = result.value
@@ -169,6 +181,7 @@ async function onCreate() {
 }
 
 function openEdit(provider: Provider) {
+  editError.value = ''
   editing.value = provider
   editForm.value = {
     name: provider.name,
@@ -185,13 +198,15 @@ function openEdit(provider: Provider) {
 
 function cancelEdit() {
   editing.value = null
+  editError.value = ''
 }
 
 async function onSaveEdit() {
   const target = editing.value
   if (!target || savingEdit.value) return
+  editError.value = ''
   if (!editForm.value.name.trim()) {
-    emit('fail', '配置名不能为空')
+    editError.value = '配置名不能为空'
     return
   }
 
@@ -212,7 +227,7 @@ async function onSaveEdit() {
   savingEdit.value = false
 
   if (!result.ok) {
-    emit('fail', result.message)
+    editError.value = result.message
     return
   }
   emit('update:providerList', result.value)
@@ -227,6 +242,52 @@ async function revealKey(provider: Provider) {
     revealedKeys.value = { ...revealedKeys.value, [provider.id]: data.api_key }
   })
   if (!result.ok) emit('fail', result.message)
+}
+
+function hideKey(providerId: string) {
+  const next = { ...revealedKeys.value }
+  delete next[providerId]
+  revealedKeys.value = next
+}
+
+async function copyRevealedKey(providerId: string) {
+  const value = revealedKeys.value[providerId]
+  if (!value) return
+  try {
+    await navigator.clipboard?.writeText(value)
+    copiedKeyId.value = providerId
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedKeyId.value = ''
+    }, 2000)
+  } catch {
+    emit('fail', '浏览器不允许自动复制，请手动选中复制')
+  }
+}
+
+function openProviderActions(provider: Provider) {
+  actionsProvider.value = provider
+}
+
+function triggerActivateFromActions(provider: Provider) {
+  actionsProvider.value = null
+  pendingProvider.value = { action: 'activate', provider }
+}
+
+function triggerDeleteFromActions(provider: Provider) {
+  actionsProvider.value = null
+  pendingProvider.value = { action: 'delete', provider }
+}
+
+async function triggerToggleFromActions(provider: Provider) {
+  actionsProvider.value = null
+  await toggleEnabled(provider)
+}
+
+async function triggerRevealFromActions(provider: Provider) {
+  actionsProvider.value = null
+  if (revealedKeys.value[provider.id]) hideKey(provider.id)
+  else await revealKey(provider)
 }
 
 async function toggleEnabled(provider: Provider) {
@@ -294,14 +355,16 @@ function providerState(p: Provider): { text: string; cls: string } {
 
 <template>
   <!-- 测试连接的悬浮提示（成功）：固定右上角，不挤占列表行，4 秒自动收起。 -->
-  <div
-    v-if="toast"
-    class="brut-card fixed right-4 top-4 z-[60] max-w-sm px-4 py-3 text-sm font-extrabold text-success-fg"
-    role="status"
-    aria-live="polite"
-  >
-    ✓ {{ toast.text }}
-  </div>
+  <Transition name="admin-toast">
+    <div
+      v-if="toast"
+      class="brut-card fixed right-4 top-4 z-[60] max-w-sm px-4 py-3 text-sm font-extrabold text-success-fg"
+      role="status"
+      aria-live="polite"
+    >
+      ✓ {{ toast.text }}
+    </div>
+  </Transition>
 
   <section class="brut-card-lg">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
@@ -342,49 +405,40 @@ function providerState(p: Provider): { text: string; cls: string } {
             <span class="font-mono text-xs text-muted">{{ p.default_model || '未填模型' }}</span>
           </div>
 
-          <p class="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-subtle">
+          <p class="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-subtle">
             <span>{{ p.protocol_label }}</span>
             <span>｜</span>
             <span>密钥</span>
             <span v-if="p.key_present" class="font-bold text-success-fg">✓ 已配置</span>
             <span v-else class="font-bold text-danger-fg">⚠ 未配置</span>
-            <button
-              v-if="p.key_present"
-              type="button"
-              class="brut-btn brut-btn-xs"
-              @click="revealKey(p)"
-            >
-              查看密钥
-            </button>
             <span>｜</span>
             <span>输出上限 {{ p.max_tokens }}</span>
           </p>
 
-          <p
+          <div
             v-if="revealedKeys[p.id]"
-            class="mt-1 break-all border-l-4 border-brut pl-2 font-mono text-[11px]"
+            class="mt-1.5 flex flex-wrap items-center gap-2 border-l-4 border-brut pl-2"
           >
-            密钥：{{ revealedKeys[p.id] }}
-          </p>
+            <span class="break-all font-mono text-xs text-ink">
+              密钥：{{ revealedKeys[p.id] }}
+            </span>
+            <button type="button" class="brut-btn brut-btn-xs" @click="copyRevealedKey(p.id)">
+              {{ copiedKeyId === p.id ? '已复制' : '复制' }}
+            </button>
+            <button type="button" class="brut-btn brut-btn-xs" @click="hideKey(p.id)">
+              隐藏
+            </button>
+          </div>
 
           <p
             v-if="testResults[p.id] && !testResults[p.id]!.ok"
-            class="mt-1 border-l-4 border-danger-line pl-2 text-[11px] font-bold text-danger-fg"
+            class="mt-1 border-l-4 border-danger-line pl-2 text-xs font-bold text-danger-fg"
           >
             连接失败 · {{ testResults[p.id]!.detail }}
           </p>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5 lg:justify-end">
-          <button
-            v-if="!p.active"
-            type="button"
-            class="brut-btn brut-btn-xs"
-            :disabled="!p.enabled"
-            @click="pendingProvider = { action: 'activate', provider: p }"
-          >
-            设为使用中
-          </button>
           <button type="button" class="brut-btn brut-btn-xs" @click="openEdit(p)">编辑</button>
           <button
             type="button"
@@ -394,15 +448,13 @@ function providerState(p: Provider): { text: string; cls: string } {
           >
             {{ testingId === p.id ? '测试中…' : '测试连接' }}
           </button>
-          <button type="button" class="brut-btn brut-btn-xs" @click="toggleEnabled(p)">
-            {{ p.enabled ? '停用' : '启用' }}
-          </button>
           <button
             type="button"
-            class="brut-btn brut-btn-xs border-danger-line text-danger-fg"
-            @click="pendingProvider = { action: 'delete', provider: p }"
+            class="brut-btn brut-btn-xs"
+            :aria-label="`${p.name} 的更多操作`"
+            @click="openProviderActions(p)"
           >
-            删除
+            操作<span class="ml-1 text-[10px] text-subtle" aria-hidden="true">▾</span>
           </button>
         </div>
       </li>
@@ -420,6 +472,8 @@ function providerState(p: Provider): { text: string; cls: string } {
           <span class="brut-tag">{{ editing.protocol_label }}</span>
         </span>
       </template>
+
+      <p v-if="editError" class="brut-note brut-note-fail mb-3" role="alert">{{ editError }}</p>
 
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label class="block">
@@ -443,9 +497,11 @@ function providerState(p: Provider): { text: string; cls: string } {
           />
         </label>
 
-        <label class="flex items-center gap-2">
+        <label
+          class="flex items-center gap-2 self-end rounded-md border border-brut bg-field px-3 py-2 text-xs font-bold text-ink"
+        >
           <input v-model="editForm.clear_key" type="checkbox" class="brut-check" />
-          <span class="brut-label">清空密钥</span>
+          <span>清空密钥</span>
         </label>
         <label class="block">
           <span class="brut-label">默认模型</span>
@@ -493,6 +549,7 @@ function providerState(p: Provider): { text: string; cls: string } {
 
     <!-- 新增配置弹窗 -->
     <AdminModal :open="showCreate" title="新增配置" size="lg" @close="closeCreate">
+      <p v-if="createError" class="brut-note brut-note-fail mb-3" role="alert">{{ createError }}</p>
       <p class="text-xs text-subtle">选好供应商后，协议与地址随之确定。</p>
 
       <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -572,26 +629,87 @@ function providerState(p: Provider): { text: string; cls: string } {
         <button type="button" class="brut-btn" @click="closeCreate">取消</button>
       </template>
     </AdminModal>
+    <!-- 操作清单弹窗（与 UsersView 统一风格，收口行内 6 按钮） -->
+    <AdminModal
+      :open="Boolean(actionsProvider)"
+      :title="`操作 · ${actionsProvider?.name ?? ''}`"
+      size="sm"
+      @close="actionsProvider = null"
+    >
+      <div v-if="actionsProvider" class="action-list">
+        <button
+          v-if="!actionsProvider.active"
+          type="button"
+          class="action-list-item"
+          :disabled="!actionsProvider.enabled"
+          @click="triggerActivateFromActions(actionsProvider)"
+        >
+          <span class="action-list-name">设为使用中</span>
+          <span class="action-list-hint">
+            {{ actionsProvider.enabled ? '下一次生成起走这家' : '请先启用此配置' }}
+          </span>
+        </button>
+        <button
+          v-if="actionsProvider.key_present"
+          type="button"
+          class="action-list-item"
+          @click="triggerRevealFromActions(actionsProvider)"
+        >
+          <span class="action-list-name">
+            {{ revealedKeys[actionsProvider.id] ? '隐藏密钥' : '查看密钥' }}
+          </span>
+          <span class="action-list-hint">明文仅展示在当前页面</span>
+        </button>
+        <button
+          type="button"
+          class="action-list-item"
+          @click="triggerToggleFromActions(actionsProvider)"
+        >
+          <span class="action-list-name">{{ actionsProvider.enabled ? '停用' : '启用' }}</span>
+          <span class="action-list-hint">
+            {{ actionsProvider.enabled ? '停用后不可设为使用中' : '恢复可用状态' }}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="action-list-item is-danger"
+          @click="triggerDeleteFromActions(actionsProvider)"
+        >
+          <span class="action-list-name">删除</span>
+          <span class="action-list-hint">移除此条模型配置</span>
+        </button>
+      </div>
+    </AdminModal>
   </section>
 
-  <!-- 供应商操作确认 -->
-  <section v-if="pendingProvider" class="brut-note brut-note-fail">
-    <template v-if="pendingProvider.action === 'activate'">
-      <p class="text-sm font-bold">
+  <!-- 供应商操作确认（弹窗居中呈现，不再藏在页面底部） -->
+  <AdminModal
+    :open="Boolean(pendingProvider)"
+    :title="
+      pendingProvider?.action === 'activate'
+        ? `切换到「${pendingProvider.provider.name}」`
+        : `删除「${pendingProvider?.provider.name ?? ''}」`
+    "
+    size="sm"
+    tone="danger"
+    @close="pendingProvider = null"
+  >
+    <template v-if="pendingProvider?.action === 'activate'">
+      <p class="text-sm font-bold text-ink">
         切换到「{{ pendingProvider.provider.name }}」？下一次生成起所有模型调用都会走这家。
       </p>
-      <p v-if="!pendingProvider.provider.key_present" class="mt-1 text-xs">
+      <p v-if="!pendingProvider.provider.key_present" class="mt-2 text-xs font-bold text-danger-fg">
         注意：这条配置还没有密钥，切过去后生成会直接报错。
       </p>
     </template>
-    <p v-else class="text-sm font-bold">
+    <p v-else-if="pendingProvider" class="text-sm font-bold text-ink">
       确定删除「{{ pendingProvider.provider.name }}」？该配置将被移除。
     </p>
-    <div class="mt-3 flex items-center gap-2">
+    <template #footer>
       <button type="button" class="brut-btn brut-btn-danger" @click="confirmProviderAction">
-        {{ pendingProvider.action === 'activate' ? '确认切换' : '确认删除' }}
+        {{ pendingProvider?.action === 'activate' ? '确认切换' : '确认删除' }}
       </button>
       <button type="button" class="brut-btn" @click="pendingProvider = null">取消</button>
-    </div>
-  </section>
+    </template>
+  </AdminModal>
 </template>
