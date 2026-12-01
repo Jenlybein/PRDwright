@@ -75,9 +75,9 @@ _REWRITE_SYSTEM_PROMPT = "你是一位严谨的技术文档撰写者。直接输
 # 严重度排序：`high` 最严重，改写门槛按「rank <= 门槛的 rank」判定
 _SEVERITY_RANK: dict[str, int] = {"high": 0, "medium": 1, "low": 2}
 
-# 一次分节改写最多重写几节。超过说明问题铺得太开，逐节重写要发 N 次调用、
-# 还要承担「N 节之间口径不一致」的风险，不如整篇重写一次来得干净。
-MAX_REWRITE_SECTIONS = 3
+# 一次分节改写最多重写几节。超过 2 节时串行多次请求既拉长耗时又重复携带前缀 token，
+# 且有跨节口径不一致的风险，直接退回 1 次整篇重写更省钱也更干脆。
+MAX_REWRITE_SECTIONS = 2
 
 # 拼回后的正文如果比原文短这么多，说明分节改写把内容弄丢了，退回整篇重写
 _MIN_KEPT_RATIO = 0.6

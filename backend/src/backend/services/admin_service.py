@@ -40,6 +40,7 @@ from backend.repositories.auth_repo import (
     UserRepository,
 )
 from backend.repositories.generation_job_repo import (
+    ACTIVE_STATUSES,
     ALL_STATUSES,
     STATUS_RUNNING,
     AdminJob,
@@ -670,7 +671,11 @@ def _job_view(admin_job: AdminJob) -> dict[str, Any]:
     updated = _parse_ts(job.updated_at)
     now = utc_now()
 
-    duration = int((now - created).total_seconds()) if created else 0
+    # 契约（api/schemas/admin.py）：在途任务算「至今」，终态任务定格为「收尾耗时」，
+    # 避免已定稿/失败的旧任务在监控列表里耗时一直随时间累加。
+    is_active = job.status in ACTIVE_STATUSES
+    end_ts = now if is_active else (updated or now)
+    duration = int((end_ts - created).total_seconds()) if created else 0
     is_stuck = bool(admin_job.is_stuck)
     idle_minutes = int((now - updated).total_seconds()) // 60 if updated else 0
     stuck_minutes = max(1, idle_minutes) if is_stuck else 0
