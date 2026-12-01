@@ -80,7 +80,7 @@ const previewLine = computed(() => {
           id="field-debug-prd"
           ref="textareaRef"
           rows="14"
-          class="w-full resize-y rounded-lg border px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none transition placeholder:text-subtle focus:ring-2  "
+          class="w-full resize-y rounded-lg border px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:ring-2"
           :class="
             prdMissing
               ? 'border-line-strong focus:border-accent focus:ring-accent-soft-line  '

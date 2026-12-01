@@ -226,7 +226,7 @@ watch(
       <!-- 出错时把原因贴在会话区顶部，不打断已有消息 -->
       <p
         v-if="error"
-        class="border-b border-red-200 bg-red-50 px-4 py-2 text-xs leading-relaxed text-red-600 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300 sm:px-6"
+        class="border-b border-danger-line bg-danger-surface px-4 py-2 text-xs leading-relaxed text-danger-fg sm:px-6"
         role="alert"
       >
         {{ error }}

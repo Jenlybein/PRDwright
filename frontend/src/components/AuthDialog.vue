@@ -158,7 +158,7 @@ watch(
 
 <template>
   <Teleport to="body">
-    <Transition name="auth-dialog">
+    <Transition name="auth-dialog" :duration="{ enter: 220, leave: 150 }">
       <div
         v-if="auth.dialogOpen"
         class="auth-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-stone-950/50 p-4 pt-24 backdrop-blur-sm"
@@ -206,7 +206,7 @@ watch(
           <div class="mt-4 flex gap-1 rounded-xl bg-surface-2 p-1 text-sm">
             <button
               type="button"
-              class="flex-1 rounded-lg py-1.5 font-medium transition"
+              class="flex-1 rounded-lg py-1.5 font-medium transition-[background-color,color,transform] duration-150 ease-[var(--ease-smooth)] active:scale-[0.98]"
               :class="
                 isRegister
                   ? 'text-muted hover:text-fg'
@@ -218,7 +218,7 @@ watch(
             </button>
             <button
               type="button"
-              class="flex-1 rounded-lg py-1.5 font-medium transition"
+              class="flex-1 rounded-lg py-1.5 font-medium transition-[background-color,color,transform] duration-150 ease-[var(--ease-smooth)] active:scale-[0.98]"
               :class="
                 isRegister
                   ? 'bg-surface text-fg shadow-sm ring-1 ring-line-strong'
@@ -238,7 +238,7 @@ watch(
                 v-model="username"
                 type="text"
                 autocomplete="username"
-                class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
+                class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
                 placeholder="3-32 个字符"
               />
             </label>
@@ -249,7 +249,7 @@ watch(
                 v-model="password"
                 type="password"
                 :autocomplete="isRegister ? 'new-password' : 'current-password'"
-                class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
+                class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
                 :placeholder="isRegister ? '至少 8 位' : '请输入密码'"
               />
             </label>
@@ -261,7 +261,7 @@ watch(
                   v-model="confirmPassword"
                   type="password"
                   autocomplete="new-password"
-                  class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
+                  class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
                   placeholder="再输入一次"
                 />
               </label>
@@ -271,7 +271,7 @@ watch(
                 <input
                   v-model="inviteCode"
                   type="text"
-                  class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
+                  class="mt-1 w-full rounded-xl border border-line-strong bg-field px-3 py-2 text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
                   placeholder="注册需要邀请码"
                 />
               </label>
@@ -298,14 +298,18 @@ watch(
 </template>
 
 <style scoped>
-/* 遮罩只动透明度，面板做 0.96→1 的缩放，两者同时开始、一起收束 */
-.auth-dialog-enter-active,
-.auth-dialog-leave-active {
+/* 进场：遮罩 180ms / 面板 220ms；退场收快一拍（遮罩 140ms / 面板 150ms），避免截断面板缩放 */
+.auth-dialog-enter-active {
   transition: opacity 180ms var(--ease-smooth);
 }
-.auth-dialog-enter-active .auth-panel,
-.auth-dialog-leave-active .auth-panel {
+.auth-dialog-leave-active {
+  transition: opacity 140ms var(--ease-smooth);
+}
+.auth-dialog-enter-active .auth-panel {
   transition: transform 220ms var(--ease-smooth);
+}
+.auth-dialog-leave-active .auth-panel {
+  transition: transform 150ms var(--ease-smooth);
 }
 .auth-dialog-enter-from,
 .auth-dialog-leave-to {

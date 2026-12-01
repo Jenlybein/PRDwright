@@ -99,7 +99,7 @@ onBeforeUnmount(() => document.removeEventListener('click', handleOutsideClick))
           type="button"
           role="menuitemradio"
           :aria-checked="mode === option.value"
-          class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition hover:bg-surface-2"
+          class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors duration-150 ease-[var(--ease-smooth)] hover:bg-surface-2"
           :class="mode === option.value ? 'text-accent' : 'text-body'"
           @click="pick(option.value)"
         >

@@ -84,7 +84,7 @@ function clearAll(): void {
         <input
           id="field-quick-product-name"
           type="text"
-          class="w-full rounded-lg border border-line-strong px-3 py-2 text-sm text-fg outline-none transition placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line    "
+          class="w-full rounded-lg border border-line-strong px-3 py-2 text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft-line"
           placeholder="例如：小账本"
           :value="productName"
           @input="emit('update:productName', ($event.target as HTMLInputElement).value)"
@@ -101,7 +101,7 @@ function clearAll(): void {
           id="field-quick-requirements"
           ref="textareaRef"
           rows="8"
-          class="w-full resize-y rounded-lg border px-3 py-2 text-sm leading-relaxed text-fg outline-none transition placeholder:text-subtle focus:ring-2  "
+          class="w-full resize-y rounded-lg border px-3 py-2 text-sm leading-relaxed text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle focus:ring-2"
           :class="
             requirementMissing
               ? 'border-line-strong focus:border-accent focus:ring-accent-soft-line  '

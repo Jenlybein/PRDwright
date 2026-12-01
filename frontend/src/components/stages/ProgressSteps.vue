@@ -135,14 +135,17 @@ const CHAT_ICON =
             : 'flex flex-1 items-center'
         "
       >
-        <div
-          class="flex w-16 shrink-0 flex-col items-center gap-1.5"
-          :class="canClick(item.index) ? 'cursor-pointer group' : ''"
+        <button
+          type="button"
+          class="flex w-16 shrink-0 flex-col items-center gap-1.5 rounded-lg p-0.5 text-center transition-transform duration-150 ease-[var(--ease-smooth)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          :class="canClick(item.index) ? 'cursor-pointer group active:scale-[0.97]' : 'cursor-default'"
+          :disabled="!canClick(item.index)"
+          :aria-current="item.index === currentIndex ? 'step' : undefined"
           @click="canClick(item.index) && emit('select', item.step.id)"
         >
           <!-- 已完成显示对勾；当前步骤在生成中时呼吸高亮，否则实心高亮 -->
           <span
-            class="flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold tabular-nums transition"
+            class="flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold tabular-nums transition-[background-color,color,box-shadow] duration-150 ease-[var(--ease-smooth)]"
             :class="[
               item.index === currentIndex
                 ? generating
@@ -180,7 +183,7 @@ const CHAT_ICON =
             <template v-else>{{ item.ordinal }}</template>
           </span>
           <span
-            class="whitespace-nowrap text-xs font-medium transition"
+            class="whitespace-nowrap text-xs font-medium transition-colors duration-150 ease-[var(--ease-smooth)]"
             :class="[
               item.index <= reachedIndex ? 'text-accent' : 'text-subtle',
               canClick(item.index) ? 'group-hover:text-accent' : '',
@@ -188,7 +191,7 @@ const CHAT_ICON =
           >
             {{ item.step.label }}
           </span>
-        </div>
+        </button>
         <!-- 步骤之间的连接线；对话那一段后面不画——它与里程碑之间由上面那根竖线分隔。
              推进由「填充条从左向右长出来」表达，不再靠圆点呼吸。 -->
         <div

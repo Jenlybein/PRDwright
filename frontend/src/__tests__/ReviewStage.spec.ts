@@ -494,22 +494,17 @@ describe('ReviewStage 的澄清入口', () => {
     expect(wrapper.emitted('returnToChat')).toHaveLength(1)
   })
 
-  it('两个澄清按钮上下叠成一列，且合起来只占一个按钮的高度', () => {
+  it('两个澄清按钮横向并排为标准按钮，不再上下挤压在 38px 容器里', () => {
     const wrapper = mountEntry()
     const ask = wrapper.findAll('button').find((button) => button.text() === '前往澄清问题')
     const auto = wrapper.findAll('button').find((button) => button.text() === 'AI 自行澄清')
 
-    // 同一个父容器、且容器是竖向排列：它们并列回答同一个问题，只是出面的人不同
+    // 同一个父容器横向并排，顺序固定：「前往澄清问题」在左，「AI 自行澄清」在右
     expect(ask?.element.parentElement).toBe(auto?.element.parentElement)
     const group = ask?.element.parentElement
-    expect(group?.className).toContain('flex-col')
-    // 顺序固定：「我去答」在上，「让 AI 拍板」在下
+    expect(group?.className).toContain('flex-wrap')
+    expect(group?.className).not.toContain('h-[38px]')
     expect(ask?.element.nextElementSibling).toBe(auto?.element)
-
-    // 高度锁死在一个 `md` 按钮上（38px），否则底栏会被两行按钮撑高一倍
-    expect(group?.className).toContain('h-[38px]')
-    // 分隔线用 `divide-y` 加在子元素上，不额外插一个 div（否则上下两行高度不等）
-    expect(group?.className).toContain('divide-y')
   })
 
   it('点「AI 自行澄清」先弹确认窗，确认后才发出 autoClarify', async () => {

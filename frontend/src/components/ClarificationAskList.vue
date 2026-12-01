@@ -224,7 +224,7 @@ function submit(): void {
           :aria-checked="ask.multiple ? undefined : isSelected(ask, option.label)"
           :aria-pressed="ask.multiple ? isSelected(ask, option.label) : undefined"
           :disabled="!interactive"
-          class="flex w-full items-start gap-2.5 rounded-xl border bg-surface px-3 py-2.5 text-left text-sm shadow-sm transition"
+          class="flex w-full items-start gap-2.5 rounded-xl border bg-surface px-3 py-2.5 text-left text-sm shadow-sm transition-[border-color,background-color,box-shadow,transform] duration-150 ease-[var(--ease-smooth)] active:scale-[0.99] disabled:active:scale-100"
           :class="
             isSelected(ask, option.label)
               ? 'border-primary-500 bg-accent-soft ring-1 ring-accent-soft-line'
@@ -274,7 +274,7 @@ function submit(): void {
     >
       <button
         type="button"
-        class="rounded-lg bg-primary-500 px-3.5 py-1.5 text-xs font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-40"
+        class="rounded-lg bg-primary-500 px-3.5 py-1.5 text-xs font-medium text-white transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-smooth)] hover:bg-primary-600 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100"
         :disabled="answeredCount === 0"
         @click="submit"
       >

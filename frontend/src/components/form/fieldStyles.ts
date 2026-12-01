@@ -15,7 +15,7 @@
  */
 export function controlClass(hasError: boolean): string {
   const base =
-    'w-full rounded-xl border bg-surface-2 px-3.5 py-2.5 text-sm text-fg outline-none transition placeholder:text-subtle hover:border-line-strong focus:bg-surface focus:ring-4'
+    'w-full rounded-xl border bg-surface-2 px-3.5 py-2.5 text-sm text-fg outline-none transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease-smooth)] placeholder:text-subtle hover:border-line-strong focus:bg-surface focus:ring-4'
   const state = hasError
     ? 'border-danger focus:border-danger focus:ring-danger-line'
     : 'border-line focus:border-accent focus:ring-accent-soft-line'

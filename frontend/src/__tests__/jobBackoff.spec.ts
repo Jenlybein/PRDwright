@@ -137,11 +137,11 @@ describe('GeneratingStage：等待重试的样子', () => {
     expect(wrapper.emitted('cancel')).toBeTruthy()
   })
 
-  it('没有 next_run_at 时行为不变：常规生成视图照旧', () => {
+  it('没有 next_run_at 时显示常规生成视图，且正常生成期间同样提供「停止生成」按钮', () => {
     const wrapper = mountStage({ retryAt: null, elapsedMs: 65_000 })
 
     expect(wrapper.text()).not.toContain('等待重试')
-    expect(wrapper.text()).not.toContain('停止生成')
+    expect(wrapper.text()).toContain('停止生成')
     expect(wrapper.text()).toContain('已用时 1 分 5 秒')
     expect(wrapper.text()).toContain('生成中')
   })

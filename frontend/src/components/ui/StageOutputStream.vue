@@ -28,6 +28,7 @@ const props = defineProps<{
 }>()
 
 const scroller = ref<HTMLElement | null>(null)
+const outlineScroller = ref<HTMLElement | null>(null)
 
 /** 审核 / 改写两步才用下面这块滚动区；大纲有自己的块。 */
 const visible = computed(() => props.phase === 'reviewing' || props.phase === 'rewriting')
@@ -43,7 +44,7 @@ const title = computed(() => (props.phase === 'rewriting' ? '改写稿' : '审�
 
 const hint = computed(() =>
   props.phase === 'rewriting'
-    ? '正在重写受影响的章节，完成后会整段刷新右侧预览'
+    ? '正在重写受影响的章节，完成后会整段刷新下方预览'
     : '正在逐条核对正文，下面是模型正在写出的内容',
 )
 
@@ -54,10 +55,19 @@ const hint = computed(() =>
  * 而节流反而会让「最后一片没跟上」，看起来像停住了。
  */
 watch(
-  () => [props.text, props.outlineText],
+  () => props.text,
   async () => {
     await nextTick()
     const el = scroller.value
+    if (el) el.scrollTop = el.scrollHeight
+  },
+)
+
+watch(
+  () => props.outlineText,
+  async () => {
+    await nextTick()
+    const el = outlineScroller.value
     if (el) el.scrollTop = el.scrollHeight
   },
 )
@@ -71,12 +81,16 @@ watch(
   >
     <div class="mb-1.5 flex items-baseline justify-between gap-3">
       <span class="flex items-center gap-1.5 text-xs font-medium text-fg">
-        <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-primary-500"></span>
+        <span
+          class="h-1.5 w-1.5 rounded-full"
+          :class="phase === 'outlining' ? 'animate-pulse bg-primary-500' : 'bg-success-fg'"
+        ></span>
         {{ outlineTitle }}
       </span>
 
     </div>
     <div
+      ref="outlineScroller"
       class="max-h-44 overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-muted"
     >
       {{ outlineText }}
