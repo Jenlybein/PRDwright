@@ -29,18 +29,18 @@
   --font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular,
     Menlo, Consolas, monospace;
 
-  --color-primary: #38bdf8;
-  --color-primary-50: #f0f9ff;
-  --color-primary-100: #e0f2fe;
-  --color-primary-200: #bae6fd;
-  --color-primary-300: #7dd3fc;
-  --color-primary-400: #38bdf8;
-  --color-primary-500: #0ea5e9;
-  --color-primary-600: #0284c7;
-  --color-primary-700: #0369a1;
-  --color-primary-800: #075985;
-  --color-primary-900: #0c4a6e;
-  --color-primary-950: #082f49;
+  --color-primary: #b8502b;
+  --color-primary-50: #fdf5f0;
+  --color-primary-100: #fbede6;
+  --color-primary-200: #f6d5c4;
+  --color-primary-300: #efb598;
+  --color-primary-400: #e89667;
+  --color-primary-500: #d1683b;
+  --color-primary-600: #b8502b;
+  --color-primary-700: #9a3412;
+  --color-primary-800: #7c2d12;
+  --color-primary-900: #5c220e;
+  --color-primary-950: #2b1508;
 
   --radius-card: 0.5rem;
   --radius-control: 0.375rem;
@@ -71,6 +71,7 @@
   --color-on-sky: var(--ui-on-sky);
   --color-side: var(--ui-side);
   --color-danger: var(--ui-danger);
+  --color-on-danger: var(--ui-on-danger);
   --color-danger-surface: var(--ui-danger-surface);
   --color-danger-line: var(--ui-danger-line);
   --color-danger-fg: var(--ui-danger-fg);
@@ -111,6 +112,7 @@
   --ui-on-sky: #ffffff;
   --ui-side: #efe7dc;
   --ui-danger: #b3261e;
+  --ui-on-danger: #ffffff;
   --ui-danger-surface: #fdecea;
   --ui-danger-line: #d9a49e;
   --ui-danger-fg: #9b1c12;
@@ -137,11 +139,12 @@
   --ui-muted: #b4ada1;
   --ui-subtle: #9d9488;
   --ui-sky: #e89667;
-  --ui-sky-deep: #e89667;
+  --ui-sky-deep: #f2a97e;
   --ui-sky-soft: rgb(232 150 103 / 0.16);
   --ui-on-sky: #2b1508;
   --ui-side: #1a1714;
   --ui-danger: #f87171;
+  --ui-on-danger: #2b0b0b;
   --ui-danger-surface: rgb(127 29 29 / 0.28);
   --ui-danger-line: #7f1d1d;
   --ui-danger-fg: #fca5a5;
@@ -169,6 +172,9 @@
       linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
       linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
     background-size: 28px 28px;
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
     @apply font-sans text-body;
   }
   /* 粗野风的不靠柔光聚焦，用一条实心蓝线把焦点钉住 */
@@ -186,14 +192,34 @@
     scrollbar-width: thin;
   }
 
+  /* 减弱动态效果：关位移与循环动画，保留 120ms 温和颜色/透明度反馈 */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
     *::after {
       animation-duration: 0.001ms !important;
       animation-iteration-count: 1 !important;
-      transition-duration: 0.001ms !important;
       scroll-behavior: auto !important;
+    }
+    .brut-btn,
+    .brut-seg button,
+    .action-list-item,
+    .brut-nav-row,
+    .brut-nav-caret,
+    .admin-modal-panel,
+    .admin-toast-enter-active,
+    .admin-toast-leave-active {
+      transition-duration: 120ms !important;
+      transition-timing-function: ease !important;
+    }
+    .brut-btn:active:not(:disabled),
+    .brut-seg button:active,
+    .action-list-item:active,
+    .brut-nav-row:active,
+    .admin-modal-panel,
+    .admin-toast-enter-from,
+    .admin-toast-leave-to {
+      transform: none !important;
     }
   }
 }
@@ -337,9 +363,11 @@
     white-space: nowrap;
     box-shadow: 0 1px 2px rgb(28 25 23 / 0.06);
     transition:
-      transform 0.11s var(--ease-snap),
-      box-shadow 0.11s var(--ease-snap),
-      background-color 0.11s linear;
+      transform 110ms var(--ease-snap),
+      box-shadow 110ms var(--ease-snap),
+      background-color 110ms ease,
+      border-color 110ms ease,
+      color 110ms ease;
   }
   /* 按下时轻微下沉：只压 1px，不做「整块挪进纸面」那种表演 */
   .brut-btn:active:not(:disabled) {
@@ -361,7 +389,7 @@
   }
   .brut-btn-danger {
     background: var(--ui-danger);
-    color: #ffffff;
+    color: var(--ui-on-danger);
   }
   .brut-btn-sky-ghost {
     background: var(--ui-sky-soft);
@@ -379,17 +407,28 @@
     text-underline-offset: 3px;
     text-decoration-thickness: 2px;
     text-decoration-color: var(--ui-line);
+    transition:
+      color 110ms ease,
+      text-decoration-color 110ms ease;
   }
   .brut-btn-xs {
-    padding: 0.25rem 0.45rem;
-    font-size: 0.6875rem;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.75rem;
     box-shadow: 0 1px 2px rgb(28 25 23 / 0.05);
+  }
+  @media (pointer: coarse) {
+    .brut-btn-xs {
+      min-height: 2.5rem;
+      padding: 0.45rem 0.75rem;
+    }
   }
 
   /* 分段控件：联排、共用边框，选中项整块变墨色 */
   .brut-seg {
     display: inline-flex;
     border: 1px solid var(--ui-brut);
+    border-radius: 0.375rem;
+    overflow: hidden;
     box-shadow: 0 1px 2px rgb(28 25 23 / 0.06);
     background: var(--ui-card);
   }
@@ -400,8 +439,12 @@
     color: var(--ui-muted);
     border-right: 1px solid var(--ui-line);
     transition:
-      background-color 0.1s linear,
-      color 0.1s linear;
+      background-color 110ms ease,
+      color 110ms ease,
+      transform 110ms var(--ease-snap);
+  }
+  .brut-seg button:active:not([aria-pressed="true"]) {
+    transform: translateY(1px);
   }
   .brut-seg button:last-child {
     border-right: 0;
@@ -422,24 +465,30 @@
     padding: 0.4rem 0.55rem;
     font-size: 0.8125rem;
     line-height: 1.3;
+    transition:
+      border-color 110ms ease,
+      background-color 110ms ease;
   }
   .brut-field::placeholder {
     color: var(--ui-subtle);
   }
   .brut-field:focus {
-    outline: none;
-    box-shadow: 3px 3px 0 0 var(--ui-sky-deep);
+    outline: 2px solid var(--ui-sky-deep);
+    outline-offset: 1px;
+    box-shadow: none;
   }
   select.brut-field {
+    -webkit-appearance: none;
+    -moz-appearance: none;
     appearance: none;
-    padding-right: 1.6rem;
-    background-image: linear-gradient(45deg, transparent 50%, var(--ui-ink) 50%),
-      linear-gradient(135deg, var(--ui-ink) 50%, transparent 50%);
-    background-position:
-      calc(100% - 12px) calc(50% + 1px),
-      calc(100% - 7px) calc(50% + 1px);
-    background-size: 5px 5px, 5px 5px;
+    padding-right: 1.85rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2344403c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-position: right 0.55rem center;
+    background-size: 0.75rem 0.75rem;
     background-repeat: no-repeat;
+  }
+  .dark select.brut-field {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23d5cec3' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
   input[type="checkbox"].brut-check {
     width: 1rem;
@@ -449,10 +498,11 @@
   }
   .brut-label {
     display: block;
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: normal;
+    text-transform: none;
     color: var(--ui-muted);
     margin-bottom: 0.3rem;
   }
@@ -465,12 +515,12 @@
     gap: 0.25rem;
     border: 1px solid var(--ui-brut);
     border-radius: 0.375rem;
-    padding: 0.1rem 0.35rem;
+    padding: 0.125rem 0.4rem;
     font-family: var(--font-mono);
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     font-weight: 700;
-    letter-spacing: 0.04em;
-    line-height: 1.4;
+    letter-spacing: 0.01em;
+    line-height: 1.35;
     background: var(--ui-card);
     color: var(--ui-ink);
   }
@@ -480,7 +530,7 @@
   }
   .brut-tag-danger {
     background: var(--ui-danger);
-    color: #ffffff;
+    color: var(--ui-on-danger);
   }
   .brut-tag-warn {
     background: var(--ui-warning-surface);
@@ -506,20 +556,21 @@
     font-size: 0.8125rem;
   }
   .brut-table thead th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
     background: var(--ui-slab);
     border-bottom: 1px solid var(--ui-line);
     padding: 0.5rem 0.75rem;
     text-align: left;
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: normal;
+    text-transform: none;
     color: var(--ui-muted);
     white-space: nowrap;
+  }
+  .brut-table th.col-num,
+  .brut-table td.col-num {
+    text-align: right;
   }
   .brut-table tbody td {
     border-bottom: 1px solid var(--ui-line);
@@ -563,15 +614,9 @@
 
   /* ------------------------------------------------------------------ 弹窗 */
 
-  /* 遮罩层：半透明墨色，刻意不做动画——粗野风的层级靠色块与描边，不靠淡入淡出。
-     面板例外：120ms 的微浮现让「弹窗出现」与全站 0.11s 的按钮手感对齐；
-     只动 opacity 与 2px 位移，不破坏硬边。 */
-  @keyframes admin-modal-in {
-    from {
-      opacity: 0;
-      transform: translateY(2px);
-    }
-  }
+  /* 遮罩层：半透明墨色，刻意不做动画——层级靠色块与描边。
+     面板用 @starting-style + transition 120ms 替代 @keyframes，与按钮手感对齐，
+     在不支持 @starting-style 的旧浏览器上自动退化为瞬显且无副作用。 */
   .admin-modal {
     position: fixed;
     inset: 0;
@@ -599,7 +644,34 @@
     background: var(--ui-card);
     box-shadow: 0 8px 24px rgb(28 25 23 / 0.14);
     outline: none;
-    animation: admin-modal-in 120ms var(--ease-snap) both;
+    opacity: 1;
+    transform: translateY(0);
+    transition:
+      opacity 120ms var(--ease-snap),
+      transform 120ms var(--ease-snap);
+  }
+  @starting-style {
+    .admin-modal-panel {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  /* 悬浮提示条（如供应商连通性测试成功 Toast） */
+  .admin-toast-enter-active {
+    transition:
+      opacity 180ms var(--ease-snap),
+      transform 180ms var(--ease-snap);
+  }
+  .admin-toast-leave-active {
+    transition:
+      opacity 130ms var(--ease-snap),
+      transform 130ms var(--ease-snap);
+  }
+  .admin-toast-enter-from,
+  .admin-toast-leave-to {
+    opacity: 0;
+    transform: translateY(-0.5rem);
   }
   .admin-modal-sm {
     max-width: 28rem;
@@ -661,7 +733,12 @@
     border-bottom: 1px solid var(--ui-line);
     padding: 0.6rem 0.75rem;
     text-align: left;
-    transition: background-color 0.1s linear;
+    transition:
+      background-color 110ms ease,
+      transform 110ms var(--ease-snap);
+  }
+  .action-list-item:active:not(:disabled) {
+    transform: translateY(1px);
   }
   .action-list-item:last-child {
     border-bottom: 0;
@@ -708,15 +785,19 @@
     color: var(--ui-ink);
     text-align: left;
     transition:
-      background-color 0.1s linear,
-      border-color 0.1s linear;
+      background-color 110ms ease,
+      border-color 110ms ease,
+      color 110ms ease,
+      transform 110ms var(--ease-snap);
   }
-  /* 选中：整块翻墨。投影用卡片色而不是墨色——侧栏底是天蓝，墨色投影看不见 */
+  .brut-nav-row:active:not(.is-active) {
+    transform: translateY(1px);
+  }
+  /* 选中：整块翻墨（与「纸与墨」细边一致，不再叠加旧硬投影） */
   .brut-nav-row.is-active {
     border-color: var(--ui-brut);
     background: var(--ui-ink);
     color: var(--ui-card);
-    box-shadow: 4px 4px 0 0 var(--ui-card);
   }
   /* 分支：当前页在这一组里，但选中的是组里的某一项。
      比选中态弱一档——两组「选中」并排会让人以为选了两个页面 */
@@ -752,9 +833,9 @@
     color: var(--ui-ink);
     cursor: pointer;
     transition:
-      transform 0.12s var(--ease-snap),
-      background-color 0.1s linear,
-      border-color 0.1s linear;
+      transform 120ms var(--ease-snap),
+      background-color 110ms ease,
+      border-color 110ms ease;
   }
   .brut-nav-caret.is-closed {
     transform: rotate(-90deg);
@@ -797,17 +878,30 @@
   /* 只在「真有指针、能悬停」的设备上启用：触屏按下会误触发 hover，
      高亮会粘在按钮上，看起来像卡在选中态。 */
   @media (hover: hover) and (pointer: fine) {
-    .brut-btn:hover:not(:disabled) {
+    .brut-btn:not(.brut-btn-primary):not(.brut-btn-ink):not(.brut-btn-danger):not(.brut-btn-sky-ghost):hover:not(:disabled) {
       background: var(--ui-slab);
     }
     .brut-btn-primary:hover:not(:disabled) {
       background: var(--ui-sky-deep);
+      color: var(--ui-on-sky);
+    }
+    .brut-btn-ink:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ui-ink) 88%, var(--ui-card));
+      color: var(--ui-card);
+    }
+    .brut-btn-danger:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ui-danger) 86%, var(--ui-ink));
+      color: var(--ui-on-danger);
+    }
+    .brut-btn-sky-ghost:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--ui-sky-soft) 80%, var(--ui-sky));
+      color: var(--ui-sky-deep);
     }
     .brut-btn-bare:hover {
       color: var(--ui-sky-deep);
       text-decoration-color: var(--ui-sky-deep);
     }
-    .brut-seg button:hover {
+    .brut-seg button:not([aria-pressed="true"]):hover {
       background: var(--ui-sky-soft);
       color: var(--ui-sky-deep);
     }
@@ -817,7 +911,7 @@
     .action-list-item:hover:not(:disabled) {
       background: var(--ui-sky-soft);
     }
-    .brut-nav-row:hover {
+    .brut-nav-row:not(.is-active):hover {
       border-color: var(--ui-brut);
       background: var(--ui-sky-soft);
     }

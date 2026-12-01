@@ -202,11 +202,14 @@ async function onConfirmCancel() {
   await load(true)
 }
 
-async function onCancelStuck() {
+const confirmCancelStuck = ref(false)
+
+async function onConfirmCancelStuck() {
   if (bulkCancelling.value) return
   bulkCancelling.value = true
   const result = await toResult(() => cancelStuckJobs())
   bulkCancelling.value = false
+  confirmCancelStuck.value = false
 
   if (!result.ok) {
     sayFail(result.message)
@@ -308,7 +311,7 @@ function totalTokens(job: AdminJob): string {
           class="brut-btn brut-btn-xs"
           :class="stuckCount > 0 ? 'brut-btn-danger' : ''"
           :disabled="bulkCancelling || stuckCount === 0"
-          @click="onCancelStuck"
+          @click="confirmCancelStuck = true"
         >
           {{ bulkCancelling ? '清理中…' : `取消全部卡死（${stuckCount}）` }}
         </button>
@@ -373,8 +376,8 @@ function totalTokens(job: AdminJob): string {
               <th>用户</th>
               <th>类型</th>
               <th>阶段</th>
-              <th>耗时</th>
-              <th>Token</th>
+              <th class="col-num">耗时</th>
+              <th class="col-num">Token</th>
               <th>最后更新</th>
               <th>操作</th>
             </tr>
@@ -394,8 +397,8 @@ function totalTokens(job: AdminJob): string {
                 <span class="brut-tag brut-tag-slab">{{ kindLabel(job.kind) }}</span>
               </td>
               <td class="font-mono text-xs">{{ job.phase || '—' }}</td>
-              <td class="tnum">{{ formatDuration(job.duration_seconds) }}</td>
-              <td class="tnum">
+              <td class="tnum col-num">{{ formatDuration(job.duration_seconds) }}</td>
+              <td class="tnum col-num">
                 {{ totalTokens(job) }}
                 <span v-if="job.cached_input_tokens > 0" class="block text-[11px] text-subtle">
                   缓存 {{ job.cached_input_tokens.toLocaleString() }}
@@ -528,6 +531,31 @@ function totalTokens(job: AdminJob): string {
           {{ cancelling ? '取消中…' : '确认取消' }}
         </button>
         <button type="button" class="brut-btn" @click="pendingCancel = null">返回</button>
+      </template>
+    </AdminModal>
+
+    <!-- 批量清理卡死任务二次确认 -->
+    <AdminModal
+      :open="confirmCancelStuck"
+      :title="`取消全部卡死任务（${stuckCount}）`"
+      size="sm"
+      tone="danger"
+      @close="confirmCancelStuck = false"
+    >
+      <p class="text-sm text-body">
+        将批量取消服务端当前判定的全部卡死任务；已生成的部分内容留在任务记录里，不会写入文档新版本。
+      </p>
+
+      <template #footer>
+        <button
+          type="button"
+          class="brut-btn brut-btn-danger"
+          :disabled="bulkCancelling"
+          @click="onConfirmCancelStuck"
+        >
+          {{ bulkCancelling ? '清理中…' : '确认清理' }}
+        </button>
+        <button type="button" class="brut-btn" @click="confirmCancelStuck = false">取消</button>
       </template>
     </AdminModal>
   </div>

@@ -348,4 +348,43 @@ describe('概览页', () => {
     })
     expect(empty.find('[data-metric="cache-hit"]').text()).toContain('—')
   })
+
+  it('运行健康度标题与缓存分母说明准确，趋势图具备 Y 轴刻度、联动图例、柱体交互与 30 天末日标签', async () => {
+    const thirtyDays = Array.from({ length: 30 }, (_, i) => {
+      const dd = String(i + 1).padStart(2, '0')
+      return day({ day: `2026-10-${dd}`, task_count: i + 1, succeeded_count: i + 1, failed_count: 0 })
+    })
+    const { wrapper } = await render(thirtyDays)
+
+    // 标题由「四个数字」更名为「运行健康度」，缓存分母口透明示
+    expect(wrapper.text()).toContain('运行健康度')
+    expect(wrapper.text()).not.toContain('四个数字')
+    expect(wrapper.find('[data-metric="cache-hit"]').text()).toContain('累计输入')
+
+    // Y 轴刻度含最大值与 0
+    const yAxis = wrapper.find('[data-testid="trend-y-axis"]')
+    expect(yAxis.exists()).toBe(true)
+    expect(yAxis.text()).toContain('30')
+    expect(yAxis.text()).toContain('0')
+
+    // 30 天横轴必须同时包含首日（10-01）与末日（10-30）
+    expect(wrapper.text()).toContain('10-01')
+    expect(wrapper.text()).toContain('10-30')
+
+    // 聚焦或点击柱体在右上角即时显示当日明细
+    const firstBar = wrapper.findAll('button[aria-label]').find((b) =>
+      b.attributes('aria-label')?.startsWith('2026-10-01'),
+    )
+    expect(firstBar).toBeTruthy()
+    await firstBar!.trigger('focus')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="trend-readout"]').text()).toContain('2026-10-01')
+
+    // 切到 Token 后图例联动为「总 Token」而非 5 色任务图例
+    await wrapper.findAll('button').find((b) => b.text() === 'Token')!.trigger('click')
+    await wrapper.vm.$nextTick()
+    const tokenLegend = wrapper.find('[data-testid="trend-legend"]').text()
+    expect(tokenLegend).toContain('总 Token')
+    expect(tokenLegend).not.toContain('已取消')
+  })
 })

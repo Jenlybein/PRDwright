@@ -45,6 +45,8 @@ const loading = ref(true)
 const error = ref('')
 /** 操作反馈。成功也要说一句，否则点了没反应会被当成没生效 */
 const notice = ref('')
+/** 表单弹窗内联错误（与父页横幅隔离，避免被遮罩挡在背后） */
+const modalError = ref('')
 
 /**
  * 当前打开的弹窗。
@@ -104,28 +106,33 @@ function closePanel() {
   deleteConfirmText.value = ''
   newPassword.value = ''
   preview.value = null
+  modalError.value = ''
 }
 
 function openCreate() {
   form.value = { username: '', password: '', is_admin: false }
+  modalError.value = ''
   panel.value = 'create'
 }
 
 /** 打开某一行的操作清单 */
 function openActions(user: AdminUser) {
   activeUser.value = user
+  modalError.value = ''
   panel.value = 'actions'
 }
 
 function openPassword(user: AdminUser) {
   activeUser.value = user
   newPassword.value = ''
+  modalError.value = ''
   panel.value = 'password'
 }
 
 function openRevoke(user: AdminUser) {
   activeUser.value = user
   pendingRevoke.value = user
+  modalError.value = ''
   panel.value = 'revoke'
 }
 
@@ -144,6 +151,7 @@ function rawOf(value: number, source: QuotaSource): number {
 
 function openQuota(user: AdminUser) {
   activeUser.value = user
+  modalError.value = ''
   quotaForm.value = {
     daily_task_limit: rawOf(user.daily_task_limit, user.daily_task_source),
     daily_token_limit: rawOf(user.daily_token_limit, user.daily_token_source),
@@ -154,13 +162,14 @@ function openQuota(user: AdminUser) {
 
 async function onSaveQuota(user: AdminUser) {
   if (savingQuota.value) return
+  modalError.value = ''
   savingQuota.value = true
   const submitted = { ...quotaForm.value }
   // 用 toResult 保留后端给的具体原因（取值非法时它会说清是哪一项）
   const result = await toResult(() => setUserQuota(user.id, submitted))
   savingQuota.value = false
   if (!result.ok) {
-    sayFail(result.message)
+    modalError.value = result.message
     return
   }
   closePanel()
@@ -229,6 +238,7 @@ function sayFail(message: string) {
 }
 
 async function onCreate() {
+  modalError.value = ''
   creating.value = true
   const result = await toResult(() =>
     createUser({
@@ -240,7 +250,7 @@ async function onCreate() {
   creating.value = false
 
   if (!result.ok) {
-    sayFail(result.message)
+    modalError.value = result.message
     return
   }
   closePanel()
@@ -272,9 +282,14 @@ async function onToggleAdmin(user: AdminUser) {
 }
 
 async function onResetPassword(user: AdminUser) {
+  modalError.value = ''
+  if (newPassword.value.length < 8) {
+    modalError.value = '新密码至少需要 8 位'
+    return
+  }
   const result = await toResult(() => resetUserPassword(user.id, newPassword.value))
   if (!result.ok) {
-    sayFail(result.message)
+    modalError.value = result.message
     return
   }
   closePanel()
@@ -398,9 +413,9 @@ function totalTokens(user: AdminUser): number {
             <tr>
               <th>用户</th>
               <th>注册时间</th>
-              <th>任务数</th>
-              <th>Token 合计</th>
-              <th>今日额度</th>
+              <th class="col-num">任务数</th>
+              <th class="col-num">Token 合计</th>
+              <th class="col-num">今日额度</th>
               <th>状态</th>
               <th class="w-[104px]">操作</th>
             </tr>
@@ -415,9 +430,9 @@ function totalTokens(user: AdminUser): number {
                 </div>
               </td>
               <td class="tnum text-xs">{{ formatLocalTime(user.created_at) }}</td>
-              <td class="tnum">{{ user.task_count }}</td>
-              <td class="tnum">{{ totalTokens(user).toLocaleString() }}</td>
-              <td>
+              <td class="tnum col-num">{{ user.task_count.toLocaleString() }}</td>
+              <td class="tnum col-num">{{ totalTokens(user).toLocaleString() }}</td>
+              <td class="col-num">
                 <span
                   :class="quotaExhausted(user) ? 'text-danger-fg' : 'text-muted'"
                   class="tnum text-xs font-bold"
@@ -464,6 +479,7 @@ function totalTokens(user: AdminUser): number {
       size="sm"
       @close="closePanel"
     >
+      <p v-if="modalError" class="brut-note brut-note-fail mb-3" role="alert">{{ modalError }}</p>
       <form class="space-y-3" @submit.prevent="onCreate">
         <label class="block">
           <span class="brut-label">用户名</span>
@@ -572,6 +588,7 @@ function totalTokens(user: AdminUser): number {
       size="sm"
       @close="closePanel"
     >
+      <p v-if="modalError" class="brut-note brut-note-fail mb-3" role="alert">{{ modalError }}</p>
       <p class="kicker">-1 跟随全局 · 0 不限 · 正数为上限</p>
       <div v-if="activeUser" class="mt-3 grid gap-3">
         <label class="block">
@@ -628,23 +645,31 @@ function totalTokens(user: AdminUser): number {
       size="sm"
       @close="closePanel"
     >
-      <label class="block">
-        <span class="brut-label">新密码</span>
-        <input
-          v-model="newPassword"
-          type="password"
-          minlength="8"
-          placeholder="至少 8 位"
-          class="brut-field"
-        />
-      </label>
+      <p v-if="modalError" class="brut-note brut-note-fail mb-3" role="alert">{{ modalError }}</p>
+      <form
+        id="reset-password-form"
+        @submit.prevent="activeUser && onResetPassword(activeUser)"
+      >
+        <label class="block">
+          <span class="brut-label">新密码</span>
+          <input
+            v-model="newPassword"
+            type="password"
+            required
+            minlength="8"
+            placeholder="至少 8 位"
+            autocomplete="new-password"
+            class="brut-field"
+          />
+        </label>
+      </form>
 
       <template #footer>
         <button
-          type="button"
+          type="submit"
+          form="reset-password-form"
           class="brut-btn brut-btn-primary"
           :disabled="!activeUser"
-          @click="activeUser && onResetPassword(activeUser)"
         >
           确定
         </button>

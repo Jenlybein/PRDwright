@@ -31,6 +31,7 @@ const notice = ref('')
 const form = ref({ code: '', max_uses: 0, expires_at: '', note: '' })
 /** 新建弹窗是否打开。与「提交中」分开：提交时弹窗要留着，成功后才收 */
 const formOpen = ref(false)
+const createError = ref('')
 const creating = ref(false)
 const pendingDelete = ref<AdminInvite | null>(null)
 
@@ -50,14 +51,27 @@ onMounted(load)
 
 function openCreate() {
   form.value = { code: '', max_uses: 0, expires_at: '', note: '' }
+  createError.value = ''
   formOpen.value = true
 }
 
+function closeCreate() {
+  formOpen.value = false
+  createError.value = ''
+}
+
+/** 邀请码输入显式转大写：让输入框里看到的与实际提交的完全一致，避免 CSS uppercase 误导 */
+function onCodeInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  form.value.code = input.value.toUpperCase()
+}
+
 async function onCreate() {
+  createError.value = ''
   creating.value = true
   const result = await toResult(() =>
     createInvite({
-      code: form.value.code.trim(),
+      code: form.value.code.trim().toUpperCase(),
       max_uses: Number(form.value.max_uses) || 0,
       // 空串表示永不过期；后端接受 ISO 8601
       expires_at: form.value.expires_at ? new Date(form.value.expires_at).toISOString() : null,
@@ -67,11 +81,11 @@ async function onCreate() {
   creating.value = false
 
   if (!result.ok) {
-    error.value = result.message
-    notice.value = ''
+    createError.value = result.message
     return
   }
   formOpen.value = false
+  createError.value = ''
   form.value = { code: '', max_uses: 0, expires_at: '', note: '' }
   notice.value = '邀请码已创建'
   error.value = ''
@@ -126,19 +140,21 @@ function usageText(invite: AdminInvite): string {
       :open="formOpen"
       title="新建邀请码"
       size="sm"
-      @close="formOpen = false"
+      @close="closeCreate"
     >
+      <p v-if="createError" class="brut-note brut-note-fail mb-3" role="alert">{{ createError }}</p>
       <form class="space-y-3" @submit.prevent="onCreate">
         <label class="block">
           <span class="brut-label">邀请码</span>
           <input
-            v-model="form.code"
+            :value="form.code"
             type="text"
             required
             minlength="4"
             maxlength="32"
             class="brut-field font-mono tracking-widest uppercase"
             placeholder="如 ALPHA2"
+            @input="onCodeInput"
           />
           <span class="mt-1 block text-xs text-subtle">
             只允许大写字母与数字，且不含 O/0、I/1 等易混字符——码是要被人手抄的。
@@ -167,7 +183,7 @@ function usageText(invite: AdminInvite): string {
           <button type="submit" :disabled="creating" class="brut-btn brut-btn-primary">
             {{ creating ? '创建中…' : '新建邀请码' }}
           </button>
-          <button type="button" class="brut-btn" @click="formOpen = false">取消</button>
+          <button type="button" class="brut-btn" @click="closeCreate">取消</button>
         </div>
       </form>
     </AdminModal>
@@ -181,7 +197,7 @@ function usageText(invite: AdminInvite): string {
           <thead>
             <tr>
               <th>邀请码</th>
-              <th>已用 / 上限</th>
+              <th class="col-num">已用 / 上限</th>
               <th>过期时间</th>
               <th>备注</th>
               <th>状态</th>
@@ -195,7 +211,7 @@ function usageText(invite: AdminInvite): string {
                   {{ invite.code }}
                 </span>
               </td>
-              <td class="tnum">{{ usageText(invite) }}</td>
+              <td class="tnum col-num">{{ usageText(invite) }}</td>
               <td class="tnum text-xs">
                 {{ formatLocalTime(invite.expires_at, { fallback: '长期有效' }) }}
               </td>
