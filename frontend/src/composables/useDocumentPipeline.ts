@@ -531,6 +531,14 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
    * `epoch` 由调用方在**发起任务之前**捕获并传进来：本函数不读也不写任何共享代次，
    * 每个任务的 handlers 只认自己那一个值。
    */
+  /**
+   * 最近一次由 `run_summary` 触发的 `documents.reload()` Promise。
+   * AI 优化（`optimize`）收尾追加新版本（v1 -> v2）时，若本轮已触发 reload 则在终态收口
+   * 显式 await 它，保证调用方返回时 `documents.versionNoOf(target)` 已对齐为最新版，
+   * 同时避免未收到 `run_summary` 的离线/单测路径误清工作副本。
+   */
+  let pendingSummaryReload: Promise<void> | null = null
+
   function handlersForKind(kind: DocKind, epoch: number): StreamHandlers {
     /**
      * 任务收尾时与后端对齐一次工作副本。
@@ -542,7 +550,7 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
      * 下游产物」恢复回来（重新生成 PRD 会先清空下游的本地副本）。
      */
     const onRunSummary = (): void => {
-      void documents.reload()
+      pendingSummaryReload = documents.reload()
     }
     // 票 #92：PRD 与接口文档 / 提示词共用同一条整篇路径，因此 handlers 只有一套。
     // `kind` 保留在签名里：它是「这次是哪份产物」的记录，不是分叉依据。
@@ -827,6 +835,14 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
     }
 
     finishDoc(kind, result.reply, target, epochAtStart)
+    if (kind === 'optimize' && pendingSummaryReload !== null) {
+      // AI 优化收尾已追加新版本（v1 -> v2）：等由 run_summary 触发的 reload 完成，
+      // 避免用户紧接着再次优化或手改时仍携带旧 versionNo 触发 409 CONTENT_CHANGED。
+      const reloading = pendingSummaryReload
+      pendingSummaryReload = null
+      await reloading
+      if (isExpired(epochAtStart)) return
+    }
     if (spec.dropsOwnChatThread) {
       dropThreadsFor(target)
       // 整篇生成成功收尾时后端已同事务归档对应澄清线程（#105），同步本地轮次镜像
@@ -847,6 +863,7 @@ export function useDocumentPipeline(hooks: PipelineHooks) {
   ): Promise<void> {
     if (isRunInFlight()) return
     const spec = JOB_ACTION_SPECS[kind]
+    pendingSummaryReload = null
     resetDocTransient()
     if (spec.navigatesToRunView) {
       const generating = spec.generatingState ?? generatingStateFor(target)

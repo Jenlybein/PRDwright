@@ -54,11 +54,20 @@ const error = ref('')
 const days = ref(7)
 /** 当前看的指标：生成数 / Token / 失败率 */
 const metric = ref<'tasks' | 'tokens' | 'failure'>('tasks')
-/** 当前悬停 / 聚焦 / 点击选中的日期（用于在图表右上角即时展示该日明细） */
-const activeDay = ref<string | null>(null)
+/** 当前悬停 / 聚焦预览的日期 */
+const hoveredDay = ref<string | null>(null)
+/** 当前点击固定（锁定）的日期；悬停其他柱体时临时预览，移开后回显固定日 */
+const pinnedDay = ref<string | null>(null)
+/** 当前展示明细的日期：悬停/聚焦优先，其次显示点击固定的日期 */
+const activeDay = computed(() => hoveredDay.value ?? pinnedDay.value)
+
+function togglePinnedDay(day: string): void {
+  pinnedDay.value = pinnedDay.value === day ? null : day
+}
 
 watch([days, metric], () => {
-  activeDay.value = null
+  hoveredDay.value = null
+  pinnedDay.value = null
 })
 
 const METRICS = [
@@ -559,17 +568,23 @@ onMounted(load)
                       :class="activeDay === bar.day ? 'opacity-100' : 'opacity-95 hover:opacity-100'"
                       :title="bar.caption"
                       :aria-label="bar.caption"
-                      :aria-pressed="activeDay === bar.day"
-                      @mouseenter="activeDay = bar.day"
-                      @mouseleave="activeDay = null"
-                      @focus="activeDay = bar.day"
-                      @blur="activeDay = null"
-                      @click="activeDay = activeDay === bar.day ? null : bar.day"
+                      :aria-pressed="pinnedDay === bar.day"
+                      @mouseenter="hoveredDay = bar.day"
+                      @mouseleave="hoveredDay = null"
+                      @focus="hoveredDay = bar.day"
+                      @blur="hoveredDay = null"
+                      @click="togglePinnedDay(bar.day)"
                     >
                       <span
                         v-if="!bar.empty"
                         class="flex w-full flex-col justify-end border border-b-0 border-brut"
-                        :class="activeDay === bar.day ? 'ring-1 ring-sky-deep' : ''"
+                        :class="
+                          pinnedDay === bar.day
+                            ? 'ring-2 ring-sky-deep'
+                            : activeDay === bar.day
+                              ? 'ring-1 ring-sky-deep'
+                              : ''
+                        "
                         :style="{ height: Math.max(bar.height, 1.5) + '%' }"
                       >
                         <!-- 分段自上而下（见 `bars` 里的顺序说明）：失败在顶、成功垫底 -->

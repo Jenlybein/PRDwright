@@ -298,6 +298,90 @@ describe('失败收尾的落点（部分完成，票 #85）', () => {
   })
 })
 
+describe('AI 优化收尾同步版本号（追加新版本 v2）', () => {
+  it('AI 优化成功后 await run_summary 触发的 reload 对齐最新版本号，避免连点优化撞 409', async () => {
+    await reachReview('review-prd')
+    fake.documents.list.mockResolvedValueOnce([
+      {
+        kind: 'prd',
+        content: '# PRD v1',
+        runSummary: null,
+        pendingItems: [],
+        review: null,
+        reviewFailedAt: null,
+        updatedAt: '2026-12-01T00:00:00',
+        stale: false,
+        versionNo: 1,
+        partial: false,
+        derivedFrom: null,
+      },
+    ])
+    await documents.loadAll(1)
+    expect(documents.versionNoOf('prd')).toBe(1)
+
+    let releaseReload!: () => void
+    fake.documents.list.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseReload = () =>
+            resolve([
+              {
+                kind: 'prd',
+                content: '# PRD v2（优化）',
+                runSummary: null,
+                pendingItems: [],
+                review: null,
+                reviewFailedAt: null,
+                updatedAt: '2026-12-01T00:01:00',
+                stale: false,
+                versionNo: 2,
+                partial: false,
+                derivedFrom: null,
+              },
+            ])
+        }),
+    )
+    fake.jobs.readStream.mockImplementation(async (_id, handlers) => {
+      handlers?.onChunk?.({ text: '# PRD v2（优化）' })
+      handlers?.onRunSummary?.({
+        kind: 'optimize',
+        status: 'succeeded',
+        durationMs: 100,
+        totalCalls: 1,
+        failedCalls: 0,
+        promptTokens: 10,
+        completionTokens: 20,
+        steps: [],
+        injectedSkills: [],
+        warnings: [],
+        partial: false,
+        protocol: 'ark',
+        providerConfigId: 'env:ark',
+        providerName: '火山方舟',
+        model: 'demo',
+        requestId: 'req-1',
+      })
+      return { conversationId: '', reply: '# PRD v2（优化）', asks: [] }
+    })
+
+    const pipeline = useDocumentPipeline({ onNotice: () => {} })
+    const optimizing = pipeline.onAiOptimize({
+      content: '# PRD v1',
+      instruction: '精简背景章节',
+    })
+    // 等待流结束并挂在 reload 上，确认尚未返回前 versionNo 仍未推进
+    await flushPromises()
+    expect(documents.versionNoOf('prd')).toBe(1)
+
+    // 放行 reload 后，onAiOptimize 才返回且 versionNo 已推进到 2
+    releaseReload()
+    await optimizing
+
+    expect(documents.versionNoOf('prd')).toBe(2)
+    expect(documents.contentOf('prd')).toBe('# PRD v2（优化）')
+  })
+})
+
 afterEach(() => {
   restoreBackend?.()
   restoreBackend = null

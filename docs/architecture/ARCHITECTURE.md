@@ -84,12 +84,12 @@
 
 一个**方案**下挂 PRD、接口文档、提示词三份**文档**。正文只住 `document_versions`（**文档版本**是正文的一次不可变快照），`documents` 只剩身份 + `current_version_id` 指针，读当前一律 `LEFT JOIN`。
 
-- 整篇生成 = 追加新版本（不再删下游）；`optimize` / `clarify` / 手改 = 就地改当前版本；**修复** = 追加新版本（正文与审核结论同批写入）；checkpoint / **恢复** = 追加新版本。当前版本指针只前进不回拨，历史只增不改。
+- 整篇生成 = 追加新版本（不再删下游）；`optimize`（AI 优化）= 追加新版本（`source=optimize`，仍持版本锁并继承上一版的 `derived_from` 锚点，优化前原稿保留在版本历史）；`clarify` / `auto_clarify` / 手改 = 就地改当前版本；**修复** = 追加新版本（正文与审核结论同批写入）；checkpoint / **恢复** = 追加新版本。当前版本指针只前进不回拨，历史只增不改。
 - **待确认清单随版本保存**（`document_versions.pending_items`，见 `services/pending_items.py`）。正文里可能出现的清单有**三种形态**，抽取器逐一兜底：① 规范形态——`<!-- PENDING:BEGIN -->` … `<!-- PENDING:END -->` 里的 JSON 数组，抽出后**从正文剥离**（它是元数据）；② 人读附录——「## 附：待确认问题」+ 编号列表，标题后缀按**组合**匹配（问题 / 事项 / 清单 / 项 / 点 / 条目），剥离后转成清单；③ **规范取舍表**——正文末尾的对照表里标了「待确认 / 待团队确认」的行，**表格是正文、不剥离**，只把行登记成清单项（P3）。抽出的题干会被**确定性清洗**：模型把 `id / topic / context / owner` 拼进 `question`、或把标记块写进代码围栏时，还原成「topic（背景：context）」、`owner` 落到 `decider`、围栏剥掉——用户读到的必须是**一句人话问题**，不是模型的内部记号。
 - **审核结论随版本保存，一版一条**（见 §3.8）：`document_versions` 上的一列，读当前文档时随列表返回；重新审核覆盖同一条，不追加版本。
 - 环形外键：先空指针插 `documents` 行 → 插版本 → 回填指针（`_ensure_document()`）。
 - **正文写入只有一个入口**（票 #81 / #109）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、就地改写全部走它，实现只有一份（零生产调用的 `save_document` / `commit_generated` 包装与 `document_repo.{update,replace}_current_version`、`append_version(invalidate=)` 已随 #109 删除）。正文 + 待确认清单 + 回执（就地改写时）同批写入；新增产出正文的路径接进 `_build_event_stream` 的 `done`。
-- **统一版本锁**（票 #81）：所有会覆盖当前正文的写入都带「我以为当前是第几版」。对不上时**拒绝写入**并返回机器判据 `version_conflict`（不是「0 行 / 成功」）：手改路由回 409 + `CONTENT_CHANGED`（「正文已被更新，请刷新后重试」），就地改写的任务以 `CONTENT_CHANGED` 判失败——正文保持新生成那一版，旧内容不覆盖回去。追加版本（整篇生成 / 修复 / 恢复）不覆盖当前正文，因此不持版本期望。
+- **统一版本锁**（票 #81）：所有基于当前稿加工的写入（手改、`optimize`、`clarify`、`auto_clarify`）都带「我以为当前是第几版」。对不上时**拒绝写入**并返回机器判据 `version_conflict`（不是「0 行 / 成功」）：手改路由回 409 + `CONTENT_CHANGED`（「正文已被更新，请刷新后重试」），对应任务以 `CONTENT_CHANGED` 判失败——正文保持新生成那一版，旧内容不覆盖也不分叉。整篇生成 / 修复 / 恢复不依赖前端手边版本，因此不持版本期望。
 - 上游正文变化（含手改，按 `content_sha`）只让下游 `stale=true` 亮黄条：不删除、仍可交付、只汇总提示不硬拦。黄条上给「**一键更新**」：先确认（写明旧版本保留在版本历史），确认后用当前上游重新整篇生成**被点的那一份**——不新增任务种类、不连带更新下游（下游自己会亮黄条），换不换仍由用户决定。
 - 交付走 `GET /api/solutions/{id}/export`：ZIP = 三份 md + `README.md`；目录名消毒、上限 50MB、CSV 带 BOM。
 
@@ -97,7 +97,7 @@
 
 **生成任务**是一次管线运行，有独立生命周期，与「用户是否正连着看」解耦：`POST /api/jobs` 建任务 + `GET /{id}/stream` 订阅；`detach()` 只退订不取消，同一任务绝不并发订阅两次。**三份产物的生成与澄清对话只有任务通道一条路**——四条旧直连生成路由（#61）与两条旧对话流路由（`/api/conversation/start-stream`、`/api/conversation/continue-stream`，#109）均已删除，非任务 SSE 只剩「按指令就地优化」（`/api/conversation/optimize-document-stream`）。
 
-- 任务种类：三份整篇生成（`prd` / `api_docs` / `prompts`）、对已有文档就地改写的三个动作（`optimize` / `clarify` / `auto_clarify`）、**按结论修复**（`review_fix`，追加新版本）、**只产结论的重审**（`review`，不碰正文）、以及对话的一轮（`chat`）。文档类任务的方案必填，**生成与修复的输入一律由服务端从库里取**（见 §3.8、§4.3）；`clarify` 的对话同样归服务端——按 `doc_kind` 定位那条澄清线程从 `chat_turns` 取。请求体只表达「做什么、对哪一份」，**唯一例外是就地改写那三个动作携带的「被改正文」**：`optimize` / `clarify` / `auto_clarify` 改的是用户眼前那一份（可能含还没落库的手改），它属于**目标**而不是上游，归服务端的只有上游与对话线程。解析在**建任务那一刻**完成（缺方案 / 缺材料直接 400，不空跑），结果随任务单走、不进 `request_params`。
+- 任务种类：三份整篇生成（`prd` / `api_docs` / `prompts`）、基于当前文档加工的三个动作（`optimize` 追加新版本，`clarify` / `auto_clarify` 就地改当前版本，三者均持乐观版本锁）、**按结论修复**（`review_fix`，追加新版本）、**只产结论的重审**（`review`，不碰正文）、以及对话的一轮（`chat`）。文档类任务的方案必填，**生成与修复的输入一律由服务端从库里取**（见 §3.8、§4.3）；`clarify` 的对话同样归服务端——按 `doc_kind` 定位那条澄清线程从 `chat_turns` 取。请求体只表达「做什么、对哪一份」，**唯一例外是上述三个加工动作携带的「被改正文」**：`optimize` / `clarify` / `auto_clarify` 改的是用户眼前那一份（可能含还没落库的手改），它属于**目标**而不是上游，归服务端的只有上游与对话线程。解析在**建任务那一刻**完成（缺方案 / 缺材料直接 400，不空跑），结果随任务单走、不进 `request_params`。
 
 - 阶段：需求澄清 → 大纲 → 撰写 → 审核 → 改写。两条信息轨是**过程字** `chunk`（可能缺标题）与**权威正文** `part`（票 #92 起只剩 `{text, replace}` 整段覆盖语义，正文 `chunk` 不带章节归属）；混用会把审核 JSON 写进正文。
 - **PRD 整篇化（票 #92）**：PRD 与接口文档 / 提示词共用同一条生成路径——一次模型调用写完整篇 → 一次整篇审核 → 有问题整篇改写一次（改写后不重审）。**分章并行、章级 `stage` / `part` 归属、逐章重试与前端多章看板全部退役**：`prd_section_writer.py` / `prd_section_parallel.py` 已删除，`live_by_index` / `completed_sections` 不再参与进度写与快照（`generation_jobs.completed_sections` 列本身由 #94 的迁移 `0008` 删掉）；章节只作文档内部结构，结构真源回到技能包模板（`prd-template.md`，`job_fingerprint.PRD_TEMPLATE_VERSION` 因此升到 v2）。**用户可见的进度不回退**：阶段条（大纲 → 撰写 → 审核 → 改写 → 完成）与阶段输出对三份产物一致，PRD 不再有专属看板。

@@ -90,6 +90,17 @@ def test_section_rewrite_falls_back_to_whole_document_at_three_sections() -> Non
 
 
 def test_doc_rewrite_prompt_reminds_pending_marker_block() -> None:
-    """整篇改写提示词明确要求保留/同步末尾机器标记块。"""
-    assert "<!-- PENDING:BEGIN -->" in DOC_REWRITE_PROMPT
-    assert "<!-- PENDING:END -->" in DOC_REWRITE_PROMPT
+    """整篇改写提示词末尾压入 `{pending_spec}` 并在渲染后明确要求末尾机器标记块。"""
+    assert DOC_REWRITE_PROMPT.rstrip().endswith("{pending_spec}")
+    review = document_review.DocumentReviewResult(
+        verdict="revise",
+        issues=[{"severity": "high", "where": "## 1. 概述", "detail": "问题"}],
+        instruction="修正",
+    )
+    rendered = str(
+        document_review.rewrite_whole_document_messages(
+            document="# 文档\n\n正文", review=review, writing_rules="规范"
+        )[-1].content
+    )
+    assert "<!-- PENDING:BEGIN -->" in rendered
+    assert "<!-- PENDING:END -->" in rendered

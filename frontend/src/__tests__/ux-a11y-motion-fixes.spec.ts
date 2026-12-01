@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 
+import FormFieldRenderer from '@/components/form/FormFieldRenderer.vue'
 import GeneratingStage from '@/components/stages/GeneratingStage.vue'
 import ProgressSteps from '@/components/stages/ProgressSteps.vue'
 import ReviewStage from '@/components/stages/ReviewStage.vue'
@@ -170,5 +171,24 @@ describe('批次 3 用户端交互与无障碍回归', () => {
     expect(drawerWrapper.find('aside').attributes('inert')).toBeDefined()
     await drawerWrapper.setProps({ open: true })
     expect(drawerWrapper.find('aside').attributes('inert')).toBeUndefined()
+  })
+
+  it('P2: FormFieldRenderer 原生 select 不叠加自定义 SVG 箭头或 appearance-none', () => {
+    const wrapper = mount(FormFieldRenderer, {
+      props: {
+        field: {
+          key: 'platform',
+          label: '目标平台',
+          type: 'select',
+          placeholder: '请选择',
+          options: ['Web', 'iOS'],
+        },
+        modelValue: '',
+      },
+    })
+    const select = wrapper.find('select')
+    expect(select.exists()).toBe(true)
+    expect(select.classes()).not.toContain('appearance-none')
+    expect(wrapper.find('svg').exists()).toBe(false)
   })
 })

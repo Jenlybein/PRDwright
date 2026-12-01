@@ -148,14 +148,14 @@
 ## 7. 持久化与版本链
 
 - 三份正文只在后端；正文只住 `document_versions`（`documents` 只剩身份 + `current_version_id` 指针），读当前一律 `LEFT JOIN`。
-- 写入语义：整篇生成 = 追加新版本（不再删下游）；`optimize` / `clarify` / 手改 = 就地改当前版本；**修复** = 追加新版本（正文与结论同批写入）；checkpoint / restore = 追加新版本，恢复绝不把指针拨回去（历史只增不改）。
+- 写入语义：整篇生成 = 追加新版本（不再删下游）；`optimize` = 追加新版本（`source="optimize"`，仍持 `expected_version_no` 版本锁并继承旧版 `derived_from` 锚点，优化前原稿保留在版本历史）；`clarify` / `auto_clarify` / 手改 = 就地改当前版本；**修复** = 追加新版本（正文与结论同批写入）；checkpoint / restore = 追加新版本，恢复绝不把指针拨回去（历史只增不改）。
 - 审核结论住在版本上（一版一条，`review` 列），重审覆盖同一条、不追加版本；读取面随文档列表与版本详情返回，SSE 事件不是真源。**审核失败时间**同样住在版本上（`review_failed_at`，迁移 0007），生成时的审核失败与重审失败共用这一列。
 - 版本来源取值（`document_versions.source`）必须**全部**在 `frontend/src/utils/versions.ts` 有中文说法：它直接取 `runtime.kind`（`prd` / `api_docs` / `prompts` / `optimize` / `clarify` / `auto_clarify` / `review_fix`）或写入口（`manual` / `checkpoint` / `restore` / `migrated`），漏一个版本历史里就出现裸标识符。`review` 不追加版本，因此不会出现在版本行上。
-- 版本写入模式由 `document_store.write_document(mode=...)` 统一表达：整篇生成与修复走 `append` 追加新版本（下游只标 `stale`、不再删除），就地改写走 `replace`，手改走 `manual`。
+- 版本写入模式由 `document_store.write_document(mode=...)` 统一表达：整篇生成、修复与 `optimize` 走 `append` 追加新版本（下游只标 `stale`、不再删除），`clarify` / `auto_clarify` 走 `replace`，手改走 `manual`。
 - 环形外键：先空指针插 `documents` 行 → 插版本 → 回填指针（`_ensure_document()`）。
-- 写正文**只有一个入口**（#81 / #109）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、就地改写都走它；`checkpoint` / `restore` 是薄封装（`save_document` / `commit_generated` 已随 #109 删除）。新增产出正文的路径不要自己写库，接进 `_build_event_stream` 的 `done`（收尾经 `_finalize` → `write_document`）。**所有会覆盖当前正文的写入带版本锁**：对不上返回 `version_conflict`（不是「0 行 / 成功」），HTTP 保存回 409 + `CONTENT_CHANGED`，就地改写让任务判失败——旧内容不许覆盖已更新的正文。正文 + 清单 + 回执（就地改写时）同批写入、失败不覆写。
-- **收尾是一个事务**（#81）：`_finalize` 用一个 `session_scope()` 收进「状态机条件写 + 账本（保存点）+ 正文版本 + 审核结论」，提交后才结算内存与广播；写正文失败整批回滚、任务保持 `running`（留 `job.closeout_rolled_back`，由恢复接手），**不许把异常吞成 warning 后照报 succeeded**。重审结论写不进去仍判失败（第二笔事务只落失败 + 账本）；就地改写撞版本锁以 `CONTENT_CHANGED` 判失败。
-- `write_document` 按 `mode` 区分三种写语义：`manual`（手改，就地改当前版本、只动正文）、`append`（整篇生成 / 修复 / 恢复，追加新版本）与 `replace`（就地替换正文 + 清单 + 回执）；`optimize` / `clarify` / `auto_clarify` / `review_fix` 落地靠请求体 `doc_kind`，取不到 → 不落库也不猜默认值；`review` 只更新当前版本的结论列（`commit_review`，可入收尾事务）。
+- 写正文**只有一个入口**（#81 / #109）：`document_store.write_document(mode=append / replace / manual, expected_version_no=…)`——手改、整篇生成、修复、恢复、`optimize`、澄清改写都走它；`checkpoint` / `restore` 是薄封装（`save_document` / `commit_generated` 已随 #109 删除）。新增产出正文的路径不要自己写库，接进 `_build_event_stream` 的 `done`（收尾经 `_finalize` → `write_document`）。**所有基于当前稿加工的写入（手改 / `optimize` / `clarify` / `auto_clarify`）均带版本锁**：对不上返回 `version_conflict`（不是「0 行 / 成功」），HTTP 保存回 409 + `CONTENT_CHANGED`，任务以 `CONTENT_CHANGED` 判失败——旧内容不许覆盖或分叉已更新的正文。正文 + 清单 + 回执同批写入、失败不覆写。
+- **收尾是一个事务**（#81）：`_finalize` 用一个 `session_scope()` 收进「状态机条件写 + 账本（保存点）+ 正文版本 + 审核结论」，提交后才结算内存与广播；写正文失败整批回滚、任务保持 `running`（留 `job.closeout_rolled_back`，由恢复接手），**不许把异常吞成 warning 后照报 succeeded**。重审结论写不进去仍判失败（第二笔事务只落失败 + 账本）；带版本锁的任务撞锁以 `CONTENT_CHANGED` 判失败。
+- `write_document` 按 `mode` 区分三种写语义：`manual`（手改，就地改当前版本、只动正文）、`append`（整篇生成 / 修复 / 恢复 / `optimize`，追加新版本）与 `replace`（`clarify` / `auto_clarify`，就地替换正文 + 清单 + 回执）；`optimize` / `clarify` / `auto_clarify` / `review_fix` 落地靠请求体 `doc_kind`，取不到 → 不落库也不猜默认值；`review` 只更新当前版本的结论列（`commit_review`，可入收尾事务）。
 - 版本路由挂 solution 作用域（`.../{kind}/versions`、`.../versions/{vid}`、`POST .../{kind}/checkpoint`、`POST .../{kind}/restore`）；版本不存在复用 `SOLUTION_NOT_FOUND`(404) 不新增错误码：「方案不可见」404、「还没有任何版本」200 + 空列表。
 - 删除只删历史版本，当前版本回 400 `INVALID_REQUEST`；守卫写在仓储 SQL 的 `WHERE`（`v.id != COALESCE(d.current_version_id, -1)`），不是「先查后删」。
 - 删除只重拉列表、不重拉当前文档；checkpoint / restore 相反（要 `documents.reload()` + 重拉列表）。

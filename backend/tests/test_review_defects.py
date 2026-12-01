@@ -1031,3 +1031,39 @@ def test_review_job_reads_the_document_rows_once(client, monkeypatch):
 
     assert status == "succeeded"
     assert len(calls) == 1, f"重审输入解析读了 {len(calls)} 次文档行（应只读 1 次）"
+
+
+# ---------------------------------------------------------------------------
+# 十二、改写提示词与提示词技能包：末尾 PENDING 标记块硬约束（消除 table_fallback）
+# ---------------------------------------------------------------------------
+
+
+def test_whole_rewrite_prompt_puts_pending_spec_at_tail_and_prompts_skill_forbids_table_fallback():
+    """整篇改写提示词末尾压入 PENDING 标记块规范，且提示词技能包禁止用取舍表替代标记块。"""
+    from backend.services.document_review import rewrite_whole_document_messages
+    from backend.services.skill_registry import load_skill_artifacts
+
+    review = DocumentReviewResult(
+        verdict="revise",
+        issues=[{"severity": "high", "where": "## 二、提示词清单", "detail": "字段名与上游不一致"}],
+        instruction="对齐字段名",
+    )
+    messages = rewrite_whole_document_messages(
+        document="# 提示词文档\n\n## 一、提示词设计原则\n\n正文",
+        review=review,
+        writing_rules="按规范输出",
+    )
+    tail_prompt = str(messages[-1].content)
+    doc_idx = tail_prompt.rfind("# 提示词文档")
+    pending_idx = tail_prompt.rfind("<!-- PENDING:BEGIN -->")
+    assert doc_idx != -1 and pending_idx > doc_idx, (
+        "整篇改写提示词必须把 PENDING 标记块规范压在上一版全文之后（最末尾）"
+    )
+    assert "规范取舍表" in tail_prompt
+
+    loaded = load_skill_artifacts("prompts")
+    assert loaded is not None
+    assert "<!-- PENDING:BEGIN -->" in loaded["overview"]
+    assert "规范取舍表" in loaded["overview"]
+    assert "<!-- PENDING:BEGIN -->" in loaded["prompts_guide"]
+    assert "规范取舍表" in loaded["prompts_guide"]

@@ -567,7 +567,8 @@ def _build_derived_from(
 ) -> dict[str, Any] | None:
     """为下游版本记录生成时的上游锚点（版本号 + 内容指纹）。
 
-    只对首次 / 整篇重生成生效；`optimize` / `clarify` 是就地改写，沿用旧锚点。
+    只对首次 / 整篇重生成 / 修复生效；`optimize` 虽追加版本但沿用当前版本的既有锚点，
+    `clarify` / `auto_clarify` 是就地改写同样不动锚点。
     取不到上游（还没生成 PRD）时不写——空锚点会让后续「是否过期」的判断误报。
 
     `session` 是收尾事务：锚点读的是与写入同一个快照里的上游版本。
@@ -665,8 +666,9 @@ def _write_document(
     「已定稿段落 + 实时缓冲」的尽力还原，两者在正常情况下一致，但定稿值才是权威。
 
     写入走**唯一入口** `document_store.write_document(..., session=session)`：
-    整篇生成 / 修复 / 恢复是 `append`（追加新版本），`optimize` / `clarify` 是
-    `replace`（就地改当前版本，带版本锁）。
+    整篇生成 / 修复 / 恢复 / `optimize` 是 `append`（追加新版本，其中 `optimize` 仍持
+    乐观版本锁并继承上一版的 `derived_from` 锚点，保留优化前原稿供对比或恢复），
+    `clarify` / `auto_clarify` 是 `replace`（就地改当前版本，带版本锁）。
 
     无方案可挂（`solution_id` 为空，如快捷入口的逃生口）或归属不符时静默跳过——
     这属于「这次生成没地方落」，不该让一个已经成功的任务变成失败。
@@ -687,16 +689,29 @@ def _write_document(
     content = runtime.final_reply
     if not content.strip():
         return
-    append_version = _regenerates_whole_document(runtime.kind)
+    regenerates_whole = _regenerates_whole_document(runtime.kind)
+    # 三件正交决策分开判定：
+    # 1. 写入形态：整篇生成 / 修复 / AI 优化都追加新版本（保留历史原稿）；澄清改写就地替换。
+    # 2. 乐观版本锁：基于当前稿加工的动作（optimize / clarify / auto_clarify）一律校验
+    #    expected_version_no，防并发覆盖或基于旧稿写出分叉版本（#81）。
+    # 3. 上游锚点：只有整篇重生成 / 修复重算 derived_from；optimize 继承旧版既有锚点，
+    #    避免误清 stale 状态或丢失后续过期检测基准。
+    append_version = regenerates_whole or runtime.kind == "optimize"
+    if regenerates_whole:
+        metadata = _build_derived_from(runtime, kind, session=session)
+    elif runtime.kind == "optimize":
+        metadata = document_store.current_metadata(
+            runtime.owner_id, runtime.solution_id, kind, session=session
+        )
+    else:
+        metadata = None
     result = document_store.write_document(
         runtime.owner_id,
         runtime.solution_id,
         kind,
         content,
         mode="append" if append_version else "replace",
-        # 整篇生成 / 修复 / 恢复是追加版本：不覆盖当前正文，因此不持版本期望。
-        # 就地改写（optimize / clarify / auto_clarify）会覆盖当前正文，必须带版本锁。
-        expected_version_no=None if append_version else _expected_version_no(runtime),
+        expected_version_no=None if regenerates_whole else _expected_version_no(runtime),
         pending_items=runtime.pending_items,
         run_summary=summary,
         # 审核结论与正文**同批写入**：它描述的就是这一版正文，分两次写就会出现
@@ -714,10 +729,7 @@ def _write_document(
         # 管线照常收尾，但这份正文可用而不完整——标记随正文同批写入新版本。
         partial=bool(runtime.partial),
         source=runtime.kind,
-        # 只有整篇生成才更新锚点；就地改写沿用当前版本原有的 metadata。
-        metadata=_build_derived_from(runtime, kind, session=session)
-        if append_version
-        else None,
+        metadata=metadata,
         session=session,
     )
     if result.outcome == "version_conflict":

@@ -286,7 +286,7 @@ def test_the_five_write_paths_share_one_entry(alice, monkeypatch):
 
 
 def test_generation_and_in_place_jobs_write_through_the_entry(alice, monkeypatch):
-    """收尾侧同样只有一条入口：整篇生成用 `append`、就地改写用 `replace`（且带版本号）。"""
+    """收尾侧同样只有一条入口：整篇生成 / AI 优化用 `append`（优化仍带版本号锁），澄清改写用 `replace`。"""
     real = document_store.write_document
     calls: list[dict] = []
 
@@ -304,7 +304,7 @@ def test_generation_and_in_place_jobs_write_through_the_entry(alice, monkeypatch
     assert [call["kwargs"]["mode"] for call in calls] == ["append"]
     assert calls[0]["kwargs"]["session"] is not None, "收尾由 _finalize 持事务，必须传 session"
 
-    # 就地改写：版本号随任务单定格（前端手边那一版）
+    # AI 优化：追加新版本（v2）以保留历史原稿，同时继续校验 expected_version_no 乐观锁
     calls.clear()
     run_ticket_events(
         alice,
@@ -313,9 +313,78 @@ def test_generation_and_in_place_jobs_write_through_the_entry(alice, monkeypatch
         {"document": "# 生成稿", "doc_kind": "prd", "expected_version_no": 1},
         reply="# 优化稿",
     )
-    assert [call["kwargs"]["mode"] for call in calls] == ["replace"]
+    assert [call["kwargs"]["mode"] for call in calls] == ["append"]
+    assert calls[0]["kwargs"]["source"] == "optimize"
     assert calls[0]["kwargs"]["expected_version_no"] == 1
     assert calls[0]["kwargs"]["session"] is not None
+    versions = document_store.list_versions(alice, solution_id, "prd")
+    assert [(v["version_no"], v["source"]) for v in versions] == [
+        (2, "optimize"),
+        (1, "prd"),
+    ]
+
+    # 澄清改写：就地替换当前版本（v2）且持版本锁
+    calls.clear()
+    run_ticket_events(
+        alice,
+        solution_id,
+        "clarify",
+        {"document": "# 优化稿", "doc_kind": "prd", "expected_version_no": 2},
+        reply="# 澄清改写稿",
+    )
+    assert [call["kwargs"]["mode"] for call in calls] == ["replace"]
+    assert calls[0]["kwargs"]["expected_version_no"] == 2
+    assert calls[0]["kwargs"]["session"] is not None
+    assert [v["version_no"] for v in _version_rows(solution_id, "prd")] == [2, 1]
+
+
+def test_optimize_appends_version_and_inherits_derived_from_metadata(alice):
+    """AI 优化下游文档时追加新版本并继承上一版的 `derived_from` 上游锚点，不误清 stale。"""
+    solution_id = _create_solution_via_service(alice)
+    prd_v1 = document_store.write_document(
+        alice, solution_id, "prd", "# PRD v1", mode="append"
+    ).document
+    assert prd_v1 is not None
+    # 生成 api_docs v1（记录 derived_from 指向 PRD v1）
+    run_ticket_events(
+        alice,
+        solution_id,
+        "api_docs",
+        {},
+        StreamEvent(type="done", data={"reply": "# API v1"}),
+    )
+    api_v1 = document_store.get_document(alice, solution_id, "api_docs")
+    assert api_v1 is not None and api_v1["derived_from"] is not None
+    assert api_v1["stale"] is False
+
+    # 更新 PRD 到 v2，让 api_docs 变 stale
+    document_store.write_document(alice, solution_id, "prd", "# PRD v2", mode="append")
+    assert document_store.get_document(alice, solution_id, "api_docs")["stale"] is True
+
+    # 对 api_docs 执行 AI 优化：追加 v2，同时完整继承 v1 的 derived_from（仍保持 stale=True）
+    run_ticket_events(
+        alice,
+        solution_id,
+        "optimize",
+        {"document": "# API v1", "doc_kind": "api_docs", "expected_version_no": 1},
+        reply="# API v2（优化）",
+    )
+    api_v2 = document_store.get_document(alice, solution_id, "api_docs")
+    assert api_v2 is not None
+    assert api_v2["version_no"] == 2
+    assert api_v2["content"] == "# API v2（优化）"
+    assert api_v2["derived_from"] == api_v1["derived_from"]
+    assert api_v2["stale"] is True
+    rows = _version_rows(solution_id, "api_docs")
+    assert [(v["version_no"], v["content"]) for v in rows] == [
+        (2, "# API v2（优化）"),
+        (1, "# API v1"),
+    ]
+    listed = document_store.list_versions(alice, solution_id, "api_docs")
+    assert [(v["version_no"], v["source"]) for v in listed] == [
+        (2, "optimize"),
+        (1, "api_docs"),
+    ]
 
 
 # ---------------------------------------------------------------------------

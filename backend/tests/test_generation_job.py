@@ -1214,8 +1214,8 @@ def test_regenerating_prd_appends_version_and_keeps_downstream_versions(client, 
     assert len(_versions(uid, solution_id, "prompts")) == 1
 
 
-def test_optimize_rewrites_current_version_without_new_entry(client, monkeypatch):
-    """就地优化**不新增版本条目**、不动下游：版本数不变，当前版本正文被改写。"""
+def test_optimize_appends_new_version_without_touching_downstream(client, monkeypatch):
+    """AI 优化追加新版本（保留优化前原稿）且不动下游：版本数 +1，来源记为 optimize。"""
     register(client)
     uid = _alice_id()
     solution_id = _create_solution(client)
@@ -1231,7 +1231,9 @@ def test_optimize_rewrites_current_version_without_new_entry(client, monkeypatch
         {"document": "# 原 PRD", "instruction": "补一段", "doc_kind": "prd"},
     )
 
-    assert len(_versions(uid, solution_id, "prd")) == before  # 条目数不增
+    versions = _versions(uid, solution_id, "prd")
+    assert len(versions) == before + 1
+    assert versions[0]["source"] == "optimize"
     assert document_store.get_document(uid, solution_id, "prd")["content"] == "优化后的 PRD"
     # 下游不被顺手删掉
     assert {d["kind"] for d in document_store.list_documents(uid, solution_id)} == {

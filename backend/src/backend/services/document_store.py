@@ -130,13 +130,38 @@ def current_version_meta(
     }
 
 
+def current_metadata(
+    owner_id: int,
+    solution_id: int,
+    kind: str,
+    *,
+    session: Any | None = None,
+) -> dict[str, Any] | None:
+    """读取某份文档当前版本的 `metadata`（如 `derived_from` 上游锚点）。
+
+    供 `optimize` 等**追加版本但不重算上游锚点**的动作在同事务内继承旧版本元数据：
+    优化改的是当前文档本身而非依据最新上游重生成，因此不能重算 `derived_from`（否则
+    会错误清除已有的过期提示），也不能写空对象 `{}`（否则后续上游变化将无法再标过期）。
+    文档不存在或元数据不是合法对象时返回 None。
+    """
+    if session is None:
+        with session_scope() as own_session:
+            row = DocumentRepository(own_session).get(owner_id, solution_id, kind)
+    else:
+        row = DocumentRepository(session).get(owner_id, solution_id, kind)
+    if not row:
+        return None
+    meta = _load_json(row.metadata, dict, None)
+    return meta if isinstance(meta, dict) and meta else None
+
+
 # ---------------------------------------------------------------------------
-# 写：**唯一**的正文写入入口（手改 / 整篇生成 / 修复 / 恢复 / 就地改写）
+# 写：**唯一**的正文写入入口（手改 / 整篇生成 / 修复 / 恢复 / 优化 / 澄清改写）
 # ---------------------------------------------------------------------------
 
 # 一次正文写入的语义。三条都是「把一份正文写进 documents」，区别只在写进哪一版：
-# - `append`  追加一条新版本并前移当前版本指针（整篇生成 / 修复 / 恢复 / 存为新版本）
-# - `replace` 就地改当前版本，正文 + 清单 + 回执**同批替换**（optimize / clarify）
+# - `append`  追加一条新版本并前移当前版本指针（整篇生成 / 修复 / 恢复 / 存为新版本 / AI 优化）
+# - `replace` 就地改当前版本，正文 + 清单 + 回执**同批替换**（clarify / auto_clarify）
 # - `manual`  就地改当前版本，**只**动正文（用户手改；清单与回执原样保留）
 DocumentWriteMode = Literal["append", "replace", "manual"]
 
