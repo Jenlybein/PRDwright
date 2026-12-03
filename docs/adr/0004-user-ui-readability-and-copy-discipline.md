@@ -3,7 +3,7 @@
 - 编号：**0004**
 - 状态：已采纳（代码已落地于工作区，未提交；守卫用例 `src/__tests__/readability.spec.ts` 已生效）
 - 范围：用户端（`frontend/`）的字号下限、文案取舍、必填类颜色的语义化、正文行长、点击区与窄屏溢出
-- 参照：`design/prdwright-clone`（与真实前端逐屏对齐的静态复刻稿，带 `tokens.css` 与体检脚本）
+- 参照：历史静态复刻稿 `design/prdwright-clone`（已于文档治理中清理，规则已固化到 `frontend/src/__tests__/readability.spec.ts`）
 
 ---
 
@@ -60,8 +60,7 @@
 
 ## 后果与代价
 
-- **与设计稿解耦风险**：`design/prdwright-clone` 是这次的事实来源，但它不进构建。改动后两边必须同时更新，
-  否则下一轮复刻又会带回旧文案。约定：**改文案先改 `frontend/`，再跑一次设计目录的 `node build.mjs`**。
+- **静态复刻稿已清理**：原 `design/prdwright-clone` 静态稿已从仓库移除，三条硬线由 `frontend/src/__tests__/readability.spec.ts` 直接守卫。
 - **视觉验收强度有限**：本地没有 Postgres，`vite dev` 只能看到入口页与登录弹窗；内页靠单测 + 类型检查 + 构建兜底。
   若要真机验收，需要起 `deploy/compose.yaml`。
 - **管理端未同步**：`frontend_admin/` 是零共享的独立体系（Sky Brutalism），这次不动；12px 下限若要推广，另开一轮。
